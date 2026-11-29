@@ -19,11 +19,24 @@ export default defineManifest({
   permissions: ['storage', 'tabs', 'favicon', 'activeTab', 'scripting'],
   // Asked for only when Include recently closed tabs turns On, given back when it turns Off (C-PERM-05, C-SET-29).
   optional_permissions: ['sessions'],
+  // The Lilo tile: 128 for install and the store, 48 for the extensions page, 16 as the pages' favicon.
+  icons: {
+    16: 'icons/icon-16.png',
+    32: 'icons/icon-32.png',
+    48: 'icons/icon-48.png',
+    128: 'icons/icon-128.png',
+  },
   background: {
     service_worker: 'src/worker/index.ts',
     type: 'module',
   },
   action: {
+    // Drawn at 16 dip; 24 is hand drawn for 150% scaling, 32 serves 200%.
+    default_icon: {
+      16: 'icons/icon-16.png',
+      24: 'icons/icon-24.png',
+      32: 'icons/icon-32.png',
+    },
     default_title: pkg.displayName,
   },
   // Opens in a tab from the toolbar menu and the extensions page (C-SET-13); the worker reads this path (05 4.7).

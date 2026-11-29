@@ -31,9 +31,9 @@ test.each<[string, (m: typeof resolved) => unknown, unknown]>([
   ],
   [
     'KB-12: the toolbar title is the product name',
-    // The test project has no chrome types, so the action is compared as JSON.
-    (m) => [m.name, JSON.stringify(m.action)],
-    [pkg.displayName, JSON.stringify({ default_title: pkg.displayName })],
+    // The test project has no chrome types, so the action is read as JSON.
+    (m) => [m.name, (JSON.parse(JSON.stringify(m.action)) as { default_title?: string }).default_title],
+    [pkg.displayName, pkg.displayName],
   ],
 ])('%s', (_, field, expected) => {
   expect(field(resolved)).toEqual(expected);

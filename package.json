@@ -1,8 +1,8 @@
 {
   "name": "lilotab",
   "displayName": "Lilotab",
-  "version": "0.1.0",
-  "description": "Switch Chrome tabs by keyboard. Tap for your last used tab. Hold to choose. Search open tabs across windows.",
+  "version": "0.1.2",
+  "description": "A tab finder and switcher for Chrome. See all your tabs across all windows in one menu. Move, toggle, curate and search.",
   "homepage": "https://github.com/littleorgans/lilotab",
   "bugs": {
     "url": "https://github.com/littleorgans/lilotab/blob/main/KNOWN_ISSUES.md"

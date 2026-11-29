@@ -3,6 +3,7 @@
 # Lilotab
 
 Switch Chrome tabs from the keyboard.
+
 [lilotab.com](https://lilotab.com)
 
 It's not just a tab switcher. It's a tab finder.
@@ -15,11 +16,7 @@ It's not just a tab switcher. It's a tab finder.
 
 ## Install
 
-<!-- When the Chrome Web Store listing is live, replace the ZIP steps with: Add it to Chrome from the [Chrome Web Store](STORE_URL). -->
-
-1. Download `lilotab-0.1.0.zip` from the [v0.1.0 release](https://github.com/littleorgans/lilotab/releases/tag/v0.1.0) and unzip it into its own folder.
-2. Open `chrome://extensions` and turn on Developer mode.
-3. Click Load unpacked and choose the unzipped folder.
+Add it to Chrome from the [Chrome Web Store](https://chromewebstore.google.com/detail/lilotab/jhdobndbhplpfcaaebplenpkdakdcamb).
 
 The shortcut is Command E on Mac, Alt Q on Windows and Linux. Change it at `chrome://extensions/shortcuts`.
 
