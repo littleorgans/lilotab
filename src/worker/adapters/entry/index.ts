@@ -6,6 +6,7 @@ import { BENCH_MARK, BENCH_OPEN, BENCH_TAP, armBenchMarks, benchMark } from '../
 import {
   PREP_BUDGET_MS,
   parseBinding,
+  type Binding,
   type ClosedTab,
   type LiveFacts,
   type Millis,
@@ -30,6 +31,7 @@ function failed(settled: Settled<unknown>, detail: string): void {
 
 type Entry = 'shortcut' | 'search';
 type Reads = { liveFacts: () => Promise<LiveFacts>; closedTabs: (entry: Entry) => Promise<readonly ClosedTab[]> };
+const EMPTY_LIVE: LiveFacts = { windows: [] };
 
 // Every query in parallel, each bounded by the press's at plus the budget. The binding is null when unbound or
 // without Cmd, Ctrl or Alt (C-KEY-09, C-KEY-11). Recently closed tabs that fail or come late are none (C-SRCH-27).
@@ -71,6 +73,7 @@ export function registerEntry(
   sink: Sink,
   liveFacts: () => Promise<LiveFacts>,
   closedTabs: (entry: Entry) => Promise<readonly ClosedTab[]>,
+  liveStep?: (source: SourceTab, at: Millis) => Binding | null,
 ): void {
   const reads: Reads = { liveFacts, closedTabs };
   // A search entry steps without a usable binding; it only loses the shortcut keys (C-POP-09, C-KEY-12).
@@ -87,11 +90,17 @@ export function registerEntry(
     if (!source) return;
     if (command === SEARCH_COMMAND) search('searchCommand', source);
     if (command !== SWITCH_COMMAND) return;
-    sink(async (at) => {
+    sink((at) => {
       const stamp = wall();
-      const { binding, live, closed, unusable } = await prepare(at, reads, 'shortcut');
-      if (unusable) reportCode('prepFailed', 'unbound'); // the settings page says why (C-KEY-11)
-      return binding && live ? { kind: 'command', at, wall: stamp, source, binding, live, closed } : null;
+      // A repeat press on a live non-expired gesture steps it without reading tabs, shortcut or sessions (C-KEY-04).
+      const activeBinding = liveStep?.(source, at);
+      if (activeBinding) {
+        return { kind: 'command', at, wall: stamp, source, binding: activeBinding, live: EMPTY_LIVE, closed: [] };
+      }
+      return prepare(at, reads, 'shortcut').then(({ binding, live, closed, unusable }) => {
+        if (unusable) reportCode('prepFailed', 'unbound'); // the settings page says why (C-KEY-11)
+        return binding && live ? { kind: 'command', at, wall: stamp, source, binding, live, closed } : null;
+      });
     });
   }
   chrome.commands.onCommand.addListener(onCommand);

@@ -9,7 +9,6 @@ import {
   FIELD_EVENTS,
   hostInputStep,
   initialHostInputState,
-  type FieldEvent,
   type HostEffect,
   type HostEvent,
   type HostResume,
@@ -62,33 +61,16 @@ const PING: HostToWorker = { t: 'input', input: { kind: 'ping' } };
 
 type Sensed = KeyFacts['type'];
 const SENSED: readonly Sensed[] = ['keydown', 'keyup', 'pointermove', 'pointerdown'];
+const CAPTURE = { capture: true } as const;
 
-// The event's own facts; the core adds the composition it remembers.
-function factsOf(e: Event, type: Sensed): KeyFacts | null {
-  if (!(e instanceof KeyboardEvent) && !(e instanceof PointerEvent)) return null;
-  const key = e instanceof KeyboardEvent ? e : null;
-  return {
-    type,
-    key: key?.key ?? '',
-    code: key?.code ?? '',
-    meta: e.metaKey,
-    ctrl: e.ctrlKey,
-    alt: e.altKey,
-    shift: e.shiftKey,
-    trusted: e.isTrusted,
-    composing: key?.isComposing ?? false,
-    repeat: key?.repeat ?? false,
-  };
-}
-
-const fieldValue = (m: Mounted): string | null => (m.surface.inField() ? m.surface.field.value : null);
-const fieldSelected = ({ surface: { field } }: Mounted): boolean => field.selectionStart !== field.selectionEnd;
+const fieldValue = ({ surface }: Mounted): string | null => (surface.inField() ? surface.field.value : null);
 
 export function runSession(port: chrome.runtime.Port, host: Host): Session {
   const { releases } = host;
   let state = initialHostInputState(isMac()); // the session (03 4.12, 05 4.5), its binding and the sensors' memory
   let mounted: Mounted | null = null;
   let done = false;
+  let ready = false;
   let ping: ReturnType<typeof setInterval> | undefined;
   let wake: ReturnType<typeof setTimeout> | undefined; // the one ping at the dwell due (05-events 2.3)
   let moving = false; // the host is moving focus itself (latch, unlatch, open): its blurs are not leaving (K-15)
@@ -103,8 +85,8 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
   }
 
   // Sensors, pings and the port stop at once; only the DOM waits for a close fade (03 4.12, C-SW-02). Idempotent; a
-  // cut also ends a fade still running.
-  function end(disconnect = true, ending = state.session?.ending ?? 'fade'): void {
+  // cut also ends a fade still running. A channel that ends before ready never fades.
+  function end(disconnect = true, ending = ready ? (state.session?.ending ?? 'fade') : 'cut'): void {
     if (done) {
       if (ending === 'cut') mounted?.hide(false);
       return;
@@ -140,9 +122,9 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
     const listener = (e: Event) => {
       if (live() && e.isTrusted) fn(e); // untrusted events mean nothing (K-16, C-SEC-01)
     };
-    target.addEventListener(type, listener, { capture: true });
+    target.addEventListener(type, listener, CAPTURE);
     listeners.push(() => {
-      target.removeEventListener(type, listener, { capture: true });
+      target.removeEventListener(type, listener, CAPTURE);
     });
   }
 
@@ -181,13 +163,15 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
         break;
       // Held F in search: back to hold, so the next keys mean hold keys (T-67, K-22). The open list keeps its ping and
       // focus (C-TAP-11).
-      case 'unlatch':
-        if (!state.session?.open) {
+      case 'unlatch': {
+        const open = state.session?.open ?? false;
+        if (!open) {
           clearInterval(ping);
           ping = undefined;
         }
-        moveFocus(() => mounted?.unlatch(state.session?.open ?? false));
+        moveFocus(() => mounted?.unlatch(open));
         break;
+      }
       // The open list holds focus and keeps the worker awake like search (T-68, K-17, C-SW-03).
       case 'open':
         moveFocus(() => mounted?.surface.focus());
@@ -246,8 +230,21 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
 
   // Keys and pointer (K-01 to K-08, K-10 to K-12, K-14, K-18, K-20).
   function onSensed(e: Event, type: Sensed, m: Mounted): void {
-    const facts = factsOf(e, type);
-    if (!facts) return;
+    const key = e instanceof KeyboardEvent ? e : null;
+    const input = key ?? (e instanceof PointerEvent ? e : null);
+    if (!input) return;
+    const facts: KeyFacts = {
+      type,
+      key: key?.key ?? '',
+      code: key?.code ?? '',
+      meta: input.metaKey,
+      ctrl: input.ctrlKey,
+      alt: input.altKey,
+      shift: input.shiftKey,
+      trusted: input.isTrusted,
+      composing: key?.isComposing ?? false,
+      repeat: key?.repeat ?? false,
+    };
     if (
       import.meta.env.MODE === 'timing' &&
       type === 'keyup' &&
@@ -255,45 +252,20 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
       facts.key === HELD_KEY[state.binding.held]
     )
       benchMark(TAP_MARK.releaseSeen);
+    const { surface } = m;
     dispatch(
       {
         kind: 'sensed',
         facts,
         // oxlint-disable-next-line typescript/no-deprecated -- IME code 229 can arrive with isComposing false.
-        keyCode: e instanceof KeyboardEvent ? e.keyCode : null,
+        keyCode: key ? key.keyCode : null,
         fieldValue: fieldValue(m),
-        fieldSelected: fieldSelected(m),
-        pageRows: type === 'keydown' ? m.surface.pageRows() : 1, // a layout read only where a page key can be
+        fieldSelected: surface.field.selectionStart !== surface.field.selectionEnd,
+        pageRows: type === 'keydown' ? surface.pageRows() : 1, // pure arithmetic; only keydown uses pageRows (K-32)
         owned: m.owns(e),
       },
       e,
     );
-  }
-
-  // Field (K-09, K-19).
-  function onField(e: Event, type: FieldEvent, m: Mounted): void {
-    dispatch(
-      {
-        kind: 'field',
-        type,
-        trusted: e.isTrusted,
-        fieldValue: fieldValue(m),
-        inputComposing: e instanceof InputEvent ? e.isComposing : null,
-        owned: m.owns(e),
-      },
-      e,
-    );
-  }
-
-  // Row click in search or the open list (K-13, K-21): click is the authoritative row event, so moving off the row
-  // before release picks nothing. With Keep list open the worker may already accept a pick before its frame paints.
-  function onClick(e: Event): void {
-    const s = state.session;
-    const awaitingFrame = s?.onRelease === 'keep' && s.visible && !s.quiet;
-    if ((!latched() && !awaitingFrame) || !(e instanceof MouseEvent) || e.button !== 0 || !mounted) return;
-    const row = mounted.surface.rowAt(e.target);
-    if (row) e.preventDefault();
-    send(row ? { kind: 'pick', row } : { kind: 'activity' });
   }
 
   // Leaving (K-15).
@@ -302,25 +274,47 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
   }
 
   function listen(m: Mounted): void {
+    const { surface } = m;
+    const { element, field } = surface;
     for (const type of SENSED) {
       on(window, type, (e) => {
         onSensed(e, type, m);
       });
     }
+    // Field (K-09, K-19).
     for (const type of FIELD_EVENTS) {
       on(window, type, (e) => {
-        onField(e, type, m);
+        dispatch(
+          {
+            kind: 'field',
+            type,
+            trusted: e.isTrusted,
+            fieldValue: fieldValue(m),
+            inputComposing: e instanceof InputEvent ? e.isComposing : null,
+            owned: m.owns(e),
+          },
+          e,
+        );
       });
     }
-    on(m.surface.element, 'click', onClick);
+    // Row click in search or the open list (K-13, K-21): click is the authoritative row event, so moving off the row
+    // before release picks nothing. With Keep list open the worker may already accept a pick before its frame paints.
+    on(element, 'click', (e) => {
+      const s = state.session;
+      const awaitingFrame = s?.onRelease === 'keep' && s.visible && !s.quiet;
+      if ((!latched() && !awaitingFrame) || !(e instanceof MouseEvent) || e.button !== 0) return;
+      const row = surface.rowAt(e.target);
+      if (row) e.preventDefault();
+      send(row ? { kind: 'pick', row } : { kind: 'activity' });
+    });
     // These local UI events share the sensors' trust and orphan checks (05 5, K-16).
-    on(m.surface.element, 'wheel', (e) => {
+    on(element, 'wheel', (e) => {
       if (state.session?.quiet || !(e instanceof WheelEvent)) return;
       e.preventDefault();
-      m.surface.list.scrollTop += e.deltaY; // scroll only the list, even at its end (C-HOLD-19)
+      surface.scroll(e.deltaY); // scroll only the list, even at its end (C-HOLD-19)
     });
-    on(m.surface.element, 'mousedown', (e) => {
-      if (!state.session?.quiet && e.target !== m.surface.field) e.preventDefault(); // keep typing in the field (C-SRCH-05)
+    on(element, 'mousedown', (e) => {
+      if (!state.session?.quiet && e.target !== field) e.preventDefault(); // keep typing in the field (C-SRCH-05)
     });
     // The window's own blur; capture also sees element blur. In search or the open list, the field or list losing
     // focus is the list losing it too (K-15): keyboard extensions such as Vimium take Esc in insert mode by blurring
@@ -340,34 +334,43 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
     });
   }
 
+  function decline(reason: DeclineReason): void {
+    releases?.stop();
+    post({ t: 'declined', reason }); // dormant: the worker retires the attempt and disconnects
+  }
+
+  function paintStart(m: Mounted, s: StartView): void {
+    if (import.meta.env.MODE === 'timing') benchMark(BENCH_MARK.listStart);
+    m.surface.start(s);
+    if (import.meta.env.MODE === 'timing' && benchMark(BENCH_MARK.listEnd)) {
+      // The second callback follows a headless rendering opportunity for the initial list.
+      requestAnimationFrame(() => requestAnimationFrame(() => benchMark(BENCH_MARK.firstFrame)));
+    }
+  }
+
   // wakeAt: the dwell due on this page's clock. This foreground page's timer fires on time where the worker's may
   // not, and a port message wakes the worker at once (05-events 2.3, T-14). Armed after ready: input before it
   // breaks the protocol (05 4.4).
   async function begin(s: StartView, wakeAt: number | null): Promise<void> {
     const reason = host.decline();
     if (reason) {
-      releases?.stop();
-      post({ t: 'declined', reason }); // dormant: the worker retires the attempt and disconnects
+      decline(reason);
       return;
     }
-    if (import.meta.env.MODE === 'timing') benchMark(BENCH_MARK.listStart);
+    const hidden = !state.session?.visible;
     mounted = host.mount(s.mode);
-    mounted.surface.start(s); // the start frame is painted before ready
-    if (import.meta.env.MODE === 'timing' && benchMark(BENCH_MARK.listEnd)) {
-      // The second callback follows a headless rendering opportunity for the initial list.
-      requestAnimationFrame(() => requestAnimationFrame(() => benchMark(BENCH_MARK.firstFrame)));
-    }
+    if (!hidden) paintStart(mounted, s); // visible start frame paints before ready
     const refused = await mounted.focused();
     if (done) return;
     if (refused) {
-      releases?.stop();
-      post({ t: 'declined', reason: refused }); // as above; the disconnect removes the mount
+      decline(refused);
       return;
-    }
+    } // the disconnect removes the mount
     listen(mounted);
     if (import.meta.env.MODE === 'timing') benchMark(TAP_MARK.listening);
     if (latched()) startPing();
     post({ t: 'ready' }); // ready means the listeners are installed (03 3.3)
+    ready = true;
     if (wakeAt !== null) {
       wake = setTimeout(
         () => {
@@ -379,6 +382,8 @@ export function runSession(port: chrome.runtime.Port, host: Host): Session {
     // Replay the bound key's release through the installed sensor path, after ready (05-events 4.4, C-POP-07, K-01).
     const early = releases?.take(s.binding ? HELD_KEY[s.binding.held] : undefined);
     if (early && live()) onSensed(early, 'keyup', mounted);
+    // Hidden hold starts listen and replay early releases before building DOM; skip DOM if an early release ended it.
+    if (hidden && live() && !state.session?.quiet) paintStart(mounted, s);
   }
 
   port.onMessage.addListener((raw: unknown) => {

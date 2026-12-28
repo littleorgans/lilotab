@@ -8,7 +8,10 @@ import { timing } from './timing/index.ts';
 type Prepared = CoreEvent | null | Promise<CoreEvent | null>;
 
 // The core Sink, which it satisfies, with the entry's seq too: the clear request's id is its ingress seq (03 4.2 RequestId).
-export type Ingress = (prepare: (at: Millis, seq: number) => Prepared) => void;
+export interface Ingress {
+  (prepare: (at: Millis, seq: number) => Prepared): void;
+  idle(): boolean;
+}
 
 // Async preparations settle by their own at plus the budget (entry and storage adapters), so a slow head delays later
 // entries by at most that (05 2.4). A preparation that throws or rejects steps nothing.
@@ -32,7 +35,7 @@ export function createIngress(clock: Clock, gate: Promise<unknown>, apply: (even
     draining = false;
   }
 
-  return (prepare) => {
+  const enqueue = (prepare: (at: Millis, seq: number) => Prepared): void => {
     seq += 1;
     const at = clock.now();
     let event: Promise<CoreEvent | null>;
@@ -54,4 +57,6 @@ export function createIngress(clock: Clock, gate: Promise<unknown>, apply: (even
     queue.push(event);
     void drain();
   };
+
+  return Object.assign(enqueue, { idle: () => !draining && queue.length === 0 });
 }

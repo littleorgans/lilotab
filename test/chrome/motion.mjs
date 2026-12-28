@@ -1,6 +1,6 @@
-import { pause } from './support.mjs';
+import { pause, until } from './support.mjs';
 import { HELD } from './chrome.mjs';
-import { state, probe, active } from './behavior.mjs';
+import { SEARCH_CLOSE_MOD, state, probe, active, tabCount } from './behavior.mjs';
 
 const OPEN = 'cubic-bezier(0.2, 0, 0, 1)',
   CLOSE = 'cubic-bezier(0.4, 0, 1, 1)';
@@ -272,6 +272,150 @@ export function motionScenarios(c, e, add) {
           !ended.connected &&
           pEnd.animations.every((a) => !['running', 'paused'].includes(a.state)),
         measured: { mid, pMid, ended, pEnd },
+      };
+    },
+  );
+  add(
+    '9-close-fold-overlay',
+    'Close fold in a scrolled list: first frame holds rows in place with 120 ms fold and 60 ms forwards fade, last frame moves rows below up one row height with scroll held and no faded row left (AC-25; C-HOLD-39)',
+    async () => {
+      const urls = Array.from({ length: 24 }, (_, i) => `${c.base}/?name=FoldTab${String(i + 1).padStart(2, '0')}`);
+      await c.scenario.tabs(urls, c.source.windowId);
+      const h = await c.open('overlay', { reduceMotion: 'never', quickTap: 'flip', holdDelayMs: 0 });
+      await pause(130);
+      const readLayout = () =>
+        c.panelCall(h, function () {
+          const list = this.querySelector('.list');
+          if (!list) return null;
+          const lr = list.getBoundingClientRect();
+          const rows = [...list.querySelectorAll('[role="option"]')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              id: el.id,
+              selected: el.getAttribute('aria-selected') === 'true',
+              y: r.y,
+              h: r.height,
+              visible: r.bottom > lr.top + 1 && r.top < lr.bottom - 1,
+            };
+          });
+          return {
+            scrollTop: list.scrollTop,
+            fading: list.querySelectorAll('.fading').length,
+            rows,
+          };
+        });
+      const initialIdx = (await readLayout()).rows.findIndex((r) => r.selected);
+      for (let k = 0; k < 18; k++) await c.key(h, 'ArrowDown', HELD.modifier);
+      for (let k = 0; k < 5; k++) await c.key(h, 'ArrowUp', HELD.modifier);
+      const before = await until(async () => {
+        const l = await readLayout();
+        return l && l.scrollTop > 0 && l.rows.findIndex((r) => r.selected) === (initialIdx + 13) % l.rows.length
+          ? l
+          : null;
+      }, 2000);
+      const closedRow = before.rows.find((r) => r.selected);
+      const visibleAbove = before.rows.filter((r) => r.visible && r.y < closedRow.y - 1);
+      const visibleBelow = before.rows.filter((r) => r.visible && r.y > closedRow.y + 1);
+      await c.resetProbe(h, [120, 60]);
+      await c.key(h, 'x', HELD.modifier);
+      await until(async () => (await probe(c, h)).animations.some((a) => a.timing.duration === 120), 2000);
+      const first = await readLayout(),
+        pFirst = await probe(c, h);
+      const byId = (layout) => new Map(layout.rows.map((r) => [r.id, r]));
+      const firstMap = byId(first);
+      const firstHeldBelow =
+        visibleBelow.length > 0 && visibleBelow.every((r) => Math.abs((firstMap.get(r.id)?.y ?? -999) - r.y) < 1);
+      const firstHeldAbove =
+        visibleAbove.length > 0 && visibleAbove.every((r) => Math.abs((firstMap.get(r.id)?.y ?? -999) - r.y) < 1);
+      const foldAnims = pFirst.animations.filter((a) => hasTime(a, 120, OPEN));
+      const fadeAnim = pFirst.animations.find(
+        (a) => a.timing.duration === 60 && a.timing.fill === 'forwards' && opacity(a, 1, 0),
+      );
+      await c.resume(h);
+      const end = await until(async () => {
+        const l = await readLayout();
+        return l && l.fading === 0 ? l : null;
+      }, 2000).catch(() => readLayout());
+      const endMap = byId(end);
+      const endMovedBelow =
+        visibleBelow.length > 0 &&
+        visibleBelow.every((r) => Math.abs((endMap.get(r.id)?.y ?? -999) - (r.y - closedRow.h)) < 1);
+      const endHeldAbove =
+        visibleAbove.length > 0 && visibleAbove.every((r) => Math.abs((endMap.get(r.id)?.y ?? -999) - r.y) < 1);
+      await c.cancel(h);
+      return {
+        pass:
+          before.scrollTop > 0 &&
+          first.scrollTop === before.scrollTop &&
+          end.scrollTop === before.scrollTop &&
+          first.fading === 1 &&
+          end.fading === 0 &&
+          firstHeldBelow &&
+          firstHeldAbove &&
+          foldAnims.length >= visibleBelow.length &&
+          !!fadeAnim &&
+          endMovedBelow &&
+          endHeldAbove,
+        measured: {
+          scrollTop: { before: before.scrollTop, first: first.scrollTop, end: end.scrollTop },
+          fading: { first: first.fading, end: end.fading },
+          counts: { above: visibleAbove.length, below: visibleBelow.length, foldAnims: foldAnims.length },
+          checks: { firstHeldBelow, firstHeldAbove, hasFade: !!fadeAnim, endMovedBelow, endHeldAbove },
+        },
+      };
+    },
+  );
+  add(
+    '9-close-fold-rapid-overlay',
+    'Six rapid close presses in search followed by Down close six tabs, keep the query, and leave no faded row or running animation (AC-25; C-HOLD-39, C-SRCH-25)',
+    async () => {
+      const urls = Array.from({ length: 10 }, (_, i) => `${c.base}/?name=RapidTab${String(i + 1).padStart(2, '0')}`);
+      await c.scenario.tabs(urls, c.source.windowId);
+      const beforeTabs = await tabCount(c);
+      const h = await c.open('overlay', { reduceMotion: 'never', quickTap: 'flip', holdDelayMs: 0 });
+      await pause(130);
+      await c.key(h, 'f', HELD.modifier);
+      await pause(130);
+      await c.release(h);
+      await c.type(h, 'RapidTab');
+      await until(async () => (await state(c, h)).rows?.length === 10, 2000);
+      await c.resetProbe(h, [120, 60]);
+      for (let k = 0; k < 6; k++) await c.key(h, 'x', SEARCH_CLOSE_MOD);
+      await c.key(h, 'ArrowDown');
+      const afterTabs = await until(async () => {
+        const n = await tabCount(c);
+        return n === beforeTabs - 6 ? n : null;
+      }, 2000).catch(() => tabCount(c));
+      const after = await until(async () => {
+        const s = await state(c, h);
+        const selectedIdx = s.rows?.findIndex((r) => r.selected) ?? -1;
+        return s.rows?.length === 4 && selectedIdx === 1 ? s : null;
+      }, 2000).catch(() => state(c, h));
+      const fading = await c.panelCall(h, function () {
+        return this.querySelectorAll('.fading').length;
+      });
+      await c.cancel(h);
+      const selectedIdx = after.rows?.findIndex((r) => r.selected) ?? -1;
+      return {
+        pass:
+          afterTabs === beforeTabs - 6 &&
+          after.shown &&
+          after.search &&
+          after.fieldText === 'RapidTab' &&
+          after.rows?.length === 4 &&
+          selectedIdx === 1 &&
+          fading === 0 &&
+          (after.animations ?? []).every((a) => !['running', 'paused'].includes(a.state)),
+        measured: {
+          beforeTabs,
+          afterTabs,
+          rows: after.rows?.length,
+          selectedIdx,
+          fieldText: after.fieldText,
+          selected: after.selected?.title,
+          fading,
+          animations: after.animations,
+        },
       };
     },
   );

@@ -6,11 +6,15 @@ import {
   TITLE_MAX,
   buildSnapshot,
   candidates,
+  init,
   rank,
+  rowAt,
   sameRow,
+  step,
   titleKey,
   titleOrder,
   type Candidate,
+  type LiveFacts,
 } from '../src/core/index.ts';
 import { history, live, tab, win } from './data-fixtures.ts';
 
@@ -28,6 +32,7 @@ function titles(query: string, rows: readonly Row[]) {
       lastAccessed: null,
       useRank: null,
       closed: false,
+      fullscreen: false,
       ...r,
       windowRank,
       barIndex,
@@ -153,8 +158,104 @@ describe('TB-06 ranking.rank', () => {
       rows: [{ title: 'Open' }, { title: 'Closed', closed: true, windowRank: 1, barIndex: 0 }],
       expected: ['Open'],
     },
+    {
+      name: 'C-SRCH-09 C-SRCH-10 full includes a fullscreen active tab in tier 0, beating -fully (tier 1) and URL (tier 2)',
+      query: 'full',
+      rows: [
+        { title: 'Successfully deployed', useRank: 0 },
+        { title: 'Archive', url: 'https://example.com/?full=1', useRank: 1 },
+        { title: 'YouTube video', fullscreen: true, windowRank: 3 },
+      ],
+      expected: ['YouTube video', 'Successfully deployed', 'Archive'],
+    },
+    {
+      name: 'C-SRCH-09 C-SRCH-10 FULL (case-insensitive) keeps a fullscreen active tab in tier 0 even with mid-word title substring',
+      query: 'FULL',
+      rows: [
+        { title: 'Carefully reading', useRank: 0 },
+        { title: 'Carefully watching', fullscreen: true, windowRank: 2 },
+      ],
+      expected: ['Carefully watching', 'Carefully reading'],
+    },
+    {
+      name: 'C-SRCH-09 prefixes shorter than 4 chars (f, fu, ful) do not match fullscreen state',
+      query: 'ful',
+      rows: [{ title: 'YouTube video', fullscreen: true }, { title: 'Fulfill order' }],
+      expected: ['Fulfill order'],
+    },
+    {
+      name: 'C-SRCH-09 multi-word query combines fullscreen keyword with title word',
+      query: 'FULLSCREEN youtube',
+      rows: [
+        { title: 'YouTube video', fullscreen: true, windowRank: 2 },
+        { title: 'X live stream', fullscreen: true, windowRank: 1 },
+        { title: 'YouTube music', useRank: 0 },
+      ],
+      expected: ['YouTube video'],
+    },
+    {
+      name: 'C-SRCH-10 competing tier-0 titles follow standard byRecency tie order (source tab first)',
+      query: 'full',
+      rows: [
+        { title: 'YouTube video', fullscreen: true, lastAccessed: 2000, windowRank: 1 },
+        { title: 'Full report', first: true, lastAccessed: 1000, windowRank: 0 },
+      ],
+      expected: ['Full report', 'YouTube video'],
+    },
   ])('$name', ({ query, rows, expected }) => {
     expect(titles(query, rows)).toEqual(expected);
+  });
+
+  it('C-SRCH-09 C-SRCH-29 C-WIN-18 search snapshot ranks fullscreen active tab only (never background tab) and respects Title sort', () => {
+    const facts: LiveFacts = {
+      windows: [
+        win(1, 1, tab(1, { title: 'Full report', url: 'https://docs.example/' })),
+        {
+          ...win(
+            2,
+            2,
+            tab(2, { title: 'Alpha video', url: 'https://youtube.example/watch' }),
+            tab(3, { title: 'Background tab', url: 'https://bg.example/' }),
+          ),
+          fullscreen: true,
+        },
+        win(3, 4, tab(4, { title: 'Successfully built', url: 'https://ci.example/' })),
+      ],
+    };
+    const booted = init('b', undefined, undefined, facts).model;
+    const opened = step(booted, {
+      kind: 'searchCommand',
+      at: 0,
+      wall: 0,
+      source: { tabId: 1, windowId: 1, url: 'https://docs.example/' },
+      binding: null,
+      live: facts,
+      closed: [],
+    });
+    const mount = opened.effects.find((e) => e.kind === 'mountOverlay');
+    if (!mount) throw new Error('expected overlay mount');
+    const ready = step(opened.model, { kind: 'hostStatus', at: 1, attempt: mount.attempt, status: 'ready' }).model;
+    const queried = step(ready, {
+      kind: 'host',
+      at: 2,
+      attempt: mount.attempt,
+      input: { kind: 'query', text: 'full' },
+    });
+    const defaultFrame = queried.effects.find((e) => e.kind === 'render')?.frame;
+    const sorted = step(queried.model, { kind: 'host', at: 3, attempt: mount.attempt, input: { kind: 'sort' } });
+    const titleFrame = sorted.effects.find((e) => e.kind === 'render')?.frame;
+    const snap = sorted.model.interaction?.snapshot;
+    if (!snap || defaultFrame?.mode !== 'search' || titleFrame?.mode !== 'search') throw new Error('expected search');
+    expect(defaultFrame.results.map((ref) => rowAt(snap, ref)?.title)).toEqual([
+      'Full report',
+      'Alpha video',
+      'Successfully built',
+    ]);
+    expect(titleFrame.results.map((ref) => rowAt(snap, ref)?.title)).toEqual([
+      'Alpha video',
+      'Full report',
+      'Successfully built',
+    ]);
   });
 
   it('C-SRCH-19 search reads the full title frozen at the press, beyond the cut hosts show', () => {

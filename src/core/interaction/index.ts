@@ -85,7 +85,7 @@ const RECENTS: { [K in CoreEvent['kind']]?: (r: Recents, e: Extract<CoreEvent, {
   tabActivated: (r, e) => tabActivated(r, e.tabId, e.windowId),
   windowFocused: (r, e) => windowFocused(r, e.windowId),
   windowCreated: (r, e) => windowCreated(r, e.windowId, e.normal),
-  tabRemoved: (r, e) => tabGone(r, e.tabId, e.windowId),
+  tabRemoved: (r, e) => (e.windowClosing ? r : tabGone(r, e.tabId, e.windowId)),
   tabDetached: (r, e) => tabGone(r, e.tabId, e.windowId),
   tabAttached: (r, e) => tabAttached(r, e.tabId, e.windowId),
   tabReplaced: (r, e) => tabReplaced(r, e.added, e.removed),

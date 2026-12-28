@@ -64,7 +64,7 @@ async function measure(arms, scratch, signal, output) {
     withArm('candidate', async (candidate) => {
       assert.equal(base.version, candidate.version, 'Chrome changed during scale A/B');
       const browsers = { base, candidate };
-      for (const { size, cases } of workloads.slice(0, 2)) {
+      for (const { size, cases } of workloads.filter(({ size }) => size.chrome)) {
         for (const side of SIDES) await browsers[side].configure(cases[side].overlay);
         const counts = {};
         const blocks = await interleave(CHROME_RUNS, CHROME_WARMUP, signal, async (side) => {

@@ -17,12 +17,20 @@ const releases = noteReleases(window); // a release before the session listens s
 document.title = PRODUCT;
 
 // Clears this tab's popup while it still names this attempt, so a worker stop between setPopup and its clear never
-// leaves the icon opening a stale popup (05 4.3, E-7d). Idempotent; the worker clears it too.
+// leaves the icon opening a stale popup (05 4.3, E-7d). Deferred off the first-paint path; idempotent with worker clear.
 async function clearOwnPopup(): Promise<void> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id !== undefined) await clearOwnedPopup(tab.id, attempt);
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id !== undefined) await clearOwnedPopup(tab.id, attempt);
+  } catch {
+    // the tab or context went away
+  }
 }
-clearOwnPopup().catch(() => undefined);
+const clearTimer = setTimeout(() => void clearOwnPopup(), 200);
+let started = false;
+const close = () => {
+  window.close();
+};
 
 runSession(chrome.runtime.connect({ name: portName(attempt) }), {
   alive: () => true, // an extension page closes with its extension
@@ -30,6 +38,7 @@ runSession(chrome.runtime.connect({ name: portName(attempt) }), {
   decline: () => null, // a popup never declines (05 4.6)
   releases,
   mount() {
+    started = true;
     const surface = createListSurface(document, 'popup');
     return {
       surface,
@@ -64,8 +73,10 @@ runSession(chrome.runtime.connect({ name: portName(attempt) }), {
   },
   // the worker's disconnect is the close (05 4.4, C-POP-04)
   closed: () => {
+    clearTimeout(clearTimer);
     probe?.closed();
-    window.close();
+    if (started) close();
+    else void clearOwnPopup().finally(close);
   },
   ...(probe && { sensed: probe.sensed }),
 });

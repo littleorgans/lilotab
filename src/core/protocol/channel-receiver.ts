@@ -2,7 +2,16 @@
 
 import { hasExactly, isIndex, isOneOf, isRecord, isRowRef, isText } from '../guards.ts';
 import type { AttemptId } from '../types.ts';
-import { PAGE_MAX, PROTOCOL, QUERY_MAX, type ChannelPhase, type HostInput, type HostToWorker } from './messages.ts';
+import {
+  PAGE_MAX,
+  PROTOCOL,
+  QUERY_MAX,
+  type ChannelPhase,
+  type HostInput,
+  type HostToWorker,
+  type OptionsReply,
+  type OptionsRequest,
+} from './messages.ts';
 
 // ---- channel names and phases (05 4.1, 4.4)
 
@@ -84,3 +93,14 @@ export function parseHostToWorker(raw: unknown): HostToWorker | null {
   }
   return null;
 }
+
+// ---- options page (05 4.7)
+
+export const parseOptionsRequest = (raw: unknown): OptionsRequest | null =>
+  hasExactly(raw, ['v', 't']) && raw['v'] === PROTOCOL && raw['t'] === 'clear' ? { v: PROTOCOL, t: 'clear' } : null;
+
+// Only ok true reads as cleared; anything malformed reads as not cleared at the caller (C-DATA-09).
+export const parseOptionsReply = (raw: unknown): OptionsReply | null =>
+  hasExactly(raw, ['v', 't', 'ok']) && raw['v'] === PROTOCOL && raw['t'] === 'cleared' && typeof raw['ok'] === 'boolean'
+    ? { v: PROTOCOL, t: 'cleared', ok: raw['ok'] }
+    : null;

@@ -76,17 +76,36 @@ export function installFixture(iconStart, iconEnd) {
       const frame = input < 0 ? work.start.start.frame : work.inputs[input].message.frame;
       const rowId = ({ window, row }) => 'row-' + window + '-' + row;
       const selected = rowId(frame.results[frame.highlight]);
+      // Ignore inert .fading close-fold clones (C-HOLD-39) so counts and order match live options regardless of OS motion.
+      const options = Array.from(list.querySelectorAll(':scope > [role="option"]'));
+      const total = frame.results.length;
+      const hasAriaSize = options.length > 0 && options[0].hasAttribute('aria-setsize');
+      const rowH = options[0]?.getBoundingClientRect().height ?? 0;
+      const style = getComputedStyle(list);
+      const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const expectedHeight = rowH > 0 ? Math.max(list.clientHeight, total * rowH + pad) : list.clientHeight;
+      const orderMatches = hasAriaSize
+        ? options.length > 0 &&
+          options.length <= total &&
+          Math.abs(list.scrollHeight - expectedHeight) <= 1 &&
+          options.every((opt, i) => {
+            const setSize = Number(opt.getAttribute('aria-setsize'));
+            const pos = Number(opt.getAttribute('aria-posinset'));
+            const prevPos = i > 0 ? Number(options[i - 1].getAttribute('aria-posinset')) : 0;
+            const ref = frame.results[pos - 1];
+            return setSize === total && pos >= 1 && pos <= total && pos > prevPos && !!ref && opt.id === rowId(ref);
+          })
+        : options.length === total && frame.results.every((ref, i) => options[i].id === rowId(ref));
       return {
-        rows: list.childElementCount,
-        elements: root.querySelectorAll('*').length,
-        images: list.querySelectorAll('img.icon').length,
+        rows: options.length,
+        elements: root.querySelectorAll('*').length - root.querySelectorAll('.fading, .fading *').length,
+        images: list.querySelectorAll(':scope > [role="option"] > img.icon').length,
         matches:
           list.closest('.panel').classList.contains('shown') &&
           root.activeElement?.value === frame.query &&
           list.getAttribute('aria-activedescendant') === selected &&
           list.querySelector('[aria-selected="true"]')?.id === selected &&
-          list.childElementCount === frame.results.length &&
-          frame.results.every((ref, i) => list.children[i].id === rowId(ref)),
+          orderMatches,
       };
     },
     async icons() {

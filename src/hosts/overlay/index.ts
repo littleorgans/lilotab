@@ -37,6 +37,7 @@ const HOST_STYLE = [
   'justify-content: center',
   'overflow: visible',
   'pointer-events: none',
+  'contain: strict',
   'z-index: 2147483647',
 ]
   .map((rule) => `${rule} !important;`)

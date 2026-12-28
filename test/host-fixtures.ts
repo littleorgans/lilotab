@@ -92,7 +92,10 @@ export const startView = (over: Partial<StartView> = {}): StartView => ({
   quickTap: 'flip',
   onRelease: 'switch',
   look: lookOf(DEFAULTS),
-  view: { windows: [{ current: 0, rows: [row('Source'), row('Second'), row('Third')] }], closed: [] },
+  view: {
+    windows: [{ current: 0, fullscreen: false, rows: [row('Source'), row('Second'), row('Third')] }],
+    closed: [],
+  },
   frame: holdFrame(),
   ...over,
 });

@@ -31,6 +31,7 @@ export const tab = (tabId: TabId, fields: Partial<LiveTab> = {}): LiveTab => ({
 // One normal window in tab bar order; `active` names its active tab.
 export const win = (windowId: WindowId, active: TabId, ...tabs: (TabId | LiveTab)[]) => ({
   windowId,
+  fullscreen: false,
   tabs: tabs.map((t) => (typeof t === 'number' ? tab(t) : t)).map((t) => ({ ...t, active: t.tabId === active })),
 });
 

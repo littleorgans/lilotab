@@ -21,6 +21,8 @@ import { clock } from '../clock/index.ts';
 import { POPUP_PAGE } from '../../names.ts';
 import { timing } from '../../timing/index.ts';
 
+export const OVERLAY_LAUNCH_TIMEOUT_MS = 150; // per-attempt overlay launch cap -> T-08 popup fallback inside HOST_DEADLINE_MS
+
 interface Attempt {
   host: 'overlay' | 'popup';
   tabId: number;
@@ -28,6 +30,8 @@ interface Attempt {
   dwell: Millis | null; // the dwell due, overlay only: a visible popup page keeps the worker's timer on time
   phase: ChannelPhase;
   port: chrome.runtime.Port | null;
+  cached: boolean; // repeat-connect to frame 0 tried before falling back to executeScript
+  timer: ReturnType<typeof setTimeout> | undefined; // overlay launch timeout, cleared on handshake or retire
 }
 
 // A channel that ends or breaks the protocol: failed for an overlay before its handshake (fall back, T-08), else
@@ -41,23 +45,31 @@ const fromPopupPage = (sender: chrome.runtime.MessageSender | undefined, attempt
   sender.tab === undefined &&
   sender.url === `${chrome.runtime.getURL(POPUP_PAGE)}#${attempt}`;
 
-export function createHostLink(overlayFile: string): HostLink {
+export function createHostLink(overlayFile: string, launchTimeoutMs: Millis | null = null): HostLink {
   const live = new Map<AttemptId, Attempt>(); // registered attempts; a retired one is gone, so it stays silent
+  const injected = new Set<number>(); // tabs with an injected frame-0 overlay for repeat-connect
   let sink: Sink | null = null;
 
   const status = (attempt: AttemptId, s: HostStatus) => {
     sink?.((at) => (live.has(attempt) ? { kind: 'hostStatus', at, attempt, status: s } : null));
   };
 
+  function clearTimer(a: Attempt): void {
+    clearTimeout(a.timer);
+    a.timer = undefined;
+  }
+
   // Unregister and close the channel: the worker's disconnect is the host's close (05 4.4).
   function retire(attempt: AttemptId, a: Attempt): void {
+    clearTimer(a);
     live.delete(attempt);
     a.port?.disconnect();
     if (a.host === 'popup') clearPopup(a.tabId, attempt);
   }
 
-  // A host disconnect or violation retires the attempt here, then reports it by host and phase.
+  // A host disconnect, timeout or violation retires the attempt here, then reports it by host and phase.
   function end(attempt: AttemptId, a: Attempt, at: Millis): CoreEvent {
+    if (a.host === 'overlay' && a.phase === 'opening') injected.delete(a.tabId);
     retire(attempt, a);
     return { kind: 'hostStatus', at, attempt, status: endStatus(a) };
   }
@@ -73,12 +85,26 @@ export function createHostLink(overlayFile: string): HostLink {
       return end(attempt, a, at);
     }
     a.phase = phase;
+    if (phase !== 'opening') {
+      clearTimer(a);
+      a.cached = false;
+    }
     if (m.t === 'input') return { kind: 'host', at, attempt, input: m.input };
     if (m.t === 'declined') {
       reportCode('hostDeclined', m.reason);
       timing?.declined(attempt, m.reason);
     }
     return { kind: 'hostStatus', at, attempt, status: m.t === 'ready' ? 'ready' : 'declined' };
+  }
+
+  // Fallback from a failed cached frame-0 repeat-connect to a fresh executeScript for the same attempt.
+  function fallbackInject(attempt: AttemptId, a: Attempt): void {
+    injected.delete(a.tabId);
+    a.cached = false;
+    const stale = a.port;
+    a.port = null;
+    stale?.disconnect();
+    launchInject(attempt, a.tabId);
   }
 
   // Binds a port to its attempt and sends the start view as the channel's first message. The wake is the time left to
@@ -92,14 +118,31 @@ export function createHostLink(overlayFile: string): HostLink {
       if (chrome.runtime.lastError) {
         // read, so Chrome logs no unchecked error; the cause is the host's, reported by phase below
       }
+      const now = live.get(attempt);
+      if (now?.port !== port) return;
+      if (now.cached && now.phase === 'opening') {
+        fallbackInject(attempt, now);
+        return;
+      }
       sink?.((at) => {
-        const now = live.get(attempt);
-        return now?.port === port ? end(attempt, now, at) : null;
+        const cur = live.get(attempt);
+        return cur?.port === port ? end(attempt, cur, at) : null;
       });
     });
     const wake = a.dwell === null ? null : Math.max(0, a.dwell - clock.now());
     if (import.meta.env.MODE === 'timing' && a.host === 'overlay') benchMark(BENCH_MARK.startSent);
-    port.postMessage({ t: 'start', start: a.start, wake });
+    try {
+      port.postMessage({ t: 'start', start: a.start, wake });
+    } catch {
+      if (a.cached && a.phase === 'opening') {
+        fallbackInject(attempt, a);
+      } else {
+        sink?.((at) => {
+          const cur = live.get(attempt);
+          return cur?.port === port ? end(attempt, cur, at) : null;
+        });
+      }
+    }
   }
 
   // A side branch, measurement builds only: the launch's failure, for the gesture log.
@@ -139,7 +182,19 @@ export function createHostLink(overlayFile: string): HostLink {
     if (!a) return; // retired meanwhile: the injected script stays dormant
     const documentId = results.find((r) => r.frameId === 0)?.documentId;
     if (!documentId) throw new Error('no document');
-    open(attempt, a, chrome.tabs.connect(tabId, { documentId, name: portName(attempt) }));
+    const port = chrome.tabs.connect(tabId, { documentId, name: portName(attempt) });
+    injected.add(tabId);
+    open(attempt, a, port);
+  }
+
+  function launchInject(attempt: AttemptId, tabId: number): void {
+    const launch = inject(attempt, tabId);
+    if (timing) watchLaunch(attempt, launch);
+    launch.catch(() => {
+      const a = live.get(attempt);
+      if (a) clearTimer(a);
+      status(attempt, 'failed');
+    });
   }
 
   // 05 4.3: set the tab's popup to this attempt, open it, then clear it, so a later click reaches onClicked.
@@ -157,15 +212,54 @@ export function createHostLink(overlayFile: string): HostLink {
 
   return {
     mountOverlay(attempt, tabId, start, dwell) {
-      live.set(attempt, { host: 'overlay', tabId, start, dwell, phase: 'opening', port: null });
-      const launch = inject(attempt, tabId);
-      if (timing) watchLaunch(attempt, launch);
-      launch.catch(() => {
-        status(attempt, 'failed');
-      });
+      const cached = injected.has(tabId);
+      const a: Attempt = {
+        host: 'overlay',
+        tabId,
+        start,
+        dwell,
+        phase: 'opening',
+        port: null,
+        cached,
+        timer: undefined,
+      };
+      if (launchTimeoutMs !== null) {
+        a.timer = setTimeout(() => {
+          sink?.((at) => {
+            const cur = live.get(attempt);
+            if (cur !== a || cur.phase !== 'opening') return null;
+            timing?.failed(attempt, new Error('launchTimeout'));
+            return end(attempt, cur, at);
+          });
+        }, launchTimeoutMs);
+      }
+      live.set(attempt, a);
+      if (cached) {
+        try {
+          // Connect to frameId 0 (the active primary main frame), never a cached documentId: a navigated-away document
+          // in BFCache keeps its documentId alive and stalls tabs.connect until launchTimeout instead of disconnecting.
+          const port = chrome.tabs.connect(tabId, { frameId: 0, name: portName(attempt) });
+          timing?.launched(attempt);
+          open(attempt, a, port);
+          return;
+        } catch {
+          injected.delete(tabId);
+          a.cached = false;
+        }
+      }
+      launchInject(attempt, tabId);
     },
     openPopup(attempt, tabId, windowId, start) {
-      live.set(attempt, { host: 'popup', tabId, start, dwell: null, phase: 'opening', port: null });
+      live.set(attempt, {
+        host: 'popup',
+        tabId,
+        start,
+        dwell: null,
+        phase: 'opening',
+        port: null,
+        cached: false,
+        timer: undefined,
+      });
       const launch = launchPopup(attempt, tabId, windowId);
       if (timing) watchLaunch(attempt, launch);
       launch.catch(() => {
@@ -186,6 +280,12 @@ export function createHostLink(overlayFile: string): HostLink {
     onEvent(s) {
       sink = s;
       chrome.runtime.onConnect.addListener(acceptPopup);
+      chrome.tabs.onRemoved.addListener((tabId) => {
+        injected.delete(tabId);
+      });
+      chrome.tabs.onReplaced.addListener((_added, removed) => {
+        injected.delete(removed);
+      });
       // Measurement builds: the popup page's probe trace; no answer, so the page's send settles at once.
       if (timing) {
         const t = timing;

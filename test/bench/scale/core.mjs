@@ -27,10 +27,11 @@ export const CORE_RUNS = 80;
 const PROFILE_MS = 250;
 
 const move = { kind: 'move', delta: 1 };
+const closeInput = { kind: 'close' };
 const stage = (id, label, run, batch = 1) => ({ id, label, run, batch });
 let value;
 
-function operations(work, start, arrow, icon, shape) {
+function operations(work, start, arrow, movedModel, closed, icon, shape) {
   const { live, source, envelope, model } = work;
   const { recents, settings, interaction } = model;
   return [
@@ -41,7 +42,7 @@ function operations(work, start, arrow, icon, shape) {
       tabActivated(recents, live.windows[0].tabs[1].tabId, source.windowId),
     ),
     stage('checkpoint', 'Recents checkpoint projection', () => project(recents)),
-    stage('snapshot', 'Snapshot build', () => buildSnapshot(recents, live, settings, source, [])),
+    stage('snapshot', 'Snapshot build', () => buildSnapshot(recents, live, settings, source, [], 0)),
     stage('projection', 'List view projection', () => listView(interaction.snapshot)),
     stage('searchEmpty', 'Rank empty search', () => searchOf(interaction, '', interaction.cursor)),
     stage('startBuild', 'Start message build', () => ({ t: 'start', start: startView(interaction), wake: null })),
@@ -57,6 +58,10 @@ function operations(work, start, arrow, icon, shape) {
     stage('moveEncode', 'Move JSON encode', () => JSON.stringify(arrow.decoded)),
     stage('moveDecode', 'Move JSON decode', () => JSON.parse(arrow.text)),
     stage('moveValidate', 'Move frame validation', () => parseWorkerToHost(arrow.decoded, shape)),
+    stage('closeBuild', 'Close frame build', () => hostFrame(movedModel, closeInput)),
+    stage('closeEncode', 'Close JSON encode', () => JSON.stringify(closed.decoded)),
+    stage('closeDecode', 'Close JSON decode', () => JSON.parse(closed.text)),
+    stage('closeValidate', 'Close frame validation', () => parseWorkerToHost(closed.decoded, shape)),
     stage('iconKeys', 'Favicon key projection', () => iconKeys(interaction.snapshot)),
     stage('iconValidate', 'Favicon patch validation', () => parseWorkerToHost(icon.decoded, shape)),
     { ...stage('iconDelivery', 'Favicon fan out to patch', () => iconDelivery(work)), async: true },
@@ -74,23 +79,41 @@ export async function prepareCase(size) {
     () => iconDelivery(work),
     'Synthetic favicon delivery',
   );
-  assert(reads === size.rows && globeReads === 1 && icons.length === size.rows, 'Unexpected favicon fan out');
+  const uniqueFavIconUrls = new Set(
+    work.keys.flatMap((row) =>
+      row.flatMap((key) => {
+        if (key === null) return [];
+        const nl = key.indexOf('\n');
+        return [nl > 0 ? key.slice(0, nl) : key];
+      }),
+    ),
+  ).size;
+  const delivered = new Set(icons.map(({ w, r }) => `${w}:${r}`));
+  assert(
+    (reads === size.rows || (reads >= 1 && reads <= uniqueFavIconUrls)) &&
+      globeReads === 1 &&
+      icons.length === size.rows &&
+      delivered.size === size.rows,
+    'Unexpected favicon fan out',
+  );
   const overlay = overlayWorkload(work, { t: 'icons', icons });
   const shape = shapeOf(work.start.start.view);
   const start = wire(work.start, null);
   const arrow = wire(overlay.inputs[0].message, shape);
+  const movedModel = hostFrame(work.model, move).model;
+  const closed = wire(hostFrame(movedModel, closeInput).message, shape);
   const icon = wire(overlay.icons, shape);
   const search = Object.fromEntries(
     overlay.inputs
       .filter(({ input }) => input.kind === 'query')
       .map(({ id, message }) => [id, { bytes: wire(message, shape).bytes, rows: message.frame.results.length }]),
   );
-  const jobs = operations(work, start, arrow, icon, shape);
+  const jobs = operations(work, start, arrow, movedModel, closed, icon, shape);
   return {
     work,
     overlay,
     jobs,
-    messages: { start: start.bytes, move: arrow.bytes, icons: icon.bytes, search },
+    messages: { start: start.bytes, move: arrow.bytes, close: closed.bytes, icons: icon.bytes, search },
     icons: { reads, globeReads, peakInFlight },
   };
 }

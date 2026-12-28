@@ -1,7 +1,7 @@
 {
   "name": "lilotab",
   "displayName": "Lilotab",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "A tab finder and tab switcher for Chrome. See all your open tabs across all windows in one menu. Move, toggle, curate and search.",
   "homepage": "https://github.com/littleorgans/lilotab",
   "bugs": {

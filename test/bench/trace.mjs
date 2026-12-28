@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SourceMap } from 'node:module';
-import { BENCH_MARK } from '../../src/browser/timing.ts';
+import { BENCH_MARK, TAP_MARK } from '../../src/browser/timing.ts';
 import { scrub, within } from '../chrome/support.mjs';
 import { INPUT_FRAME_MARK, OPEN_FRAME_MARK, RENDER_TURN_MARK } from './journey.mjs';
 import { rounded, spans } from './results.mjs';
@@ -20,7 +20,7 @@ const CATEGORIES = [
 ];
 const thread = (event) => event.pid + ':' + event.tid;
 
-export function traceMarks(events, names = BENCH_MARK) {
+export function traceMarks(events, names = { ...BENCH_MARK, switchSettled: TAP_MARK.switchSettled }) {
   const relevant = Object.entries({
     ...names,
     firstFrame: OPEN_FRAME_MARK,
@@ -35,12 +35,15 @@ export function traceMarks(events, names = BENCH_MARK) {
         .sort((a, b) => a.ts - b.ts),
     ]),
   );
-  const clock = (name) => markers[name][0]?.ts;
+  const clock = (name) =>
+    name === 'activated' || name === 'switchSettled' ? markers[name].at(-1)?.ts : markers[name][0]?.ts;
   const marks = Object.fromEntries(relevant.map(([name]) => [name, clock(name)]));
   marks.keys = markers.key.map((mark) => mark.ts);
   marks.frames = markers.frame.map((mark) => mark.ts);
   marks.frameProxies = markers.inputFrame.map((mark) => mark.ts);
-  marks.renderTurns = markers.renderTurn.map((mark) => mark.ts);
+  marks.allRenderTurns = markers.renderTurn.map((mark) => mark.ts);
+  marks.openRenderTurn = marks.allRenderTurns[0];
+  marks.renderTurns = marks.allRenderTurns.slice(1);
   return { marks, worker: markers.entry[0], renderer: markers.startReceived[0] };
 }
 
@@ -66,12 +69,10 @@ export function rendererActivity(events, renderer) {
     frames(marks) {
       const updates = [marks.listEnd, ...marks.frames];
       const ends = [marks.firstFrame, ...marks.frameProxies];
-      assert(
-        updates.length === ends.length && ends.length === marks.renderTurns.length,
-        'Unpaired render turns in trace',
-      );
+      const turns = marks.allRenderTurns ?? marks.renderTurns;
+      assert(updates.length === ends.length && ends.length === turns.length, 'Unpaired render turns in trace');
       return updates.map((from, i) => {
-        const turn = marks.renderTurns[i];
+        const turn = turns[i];
         const to = ends[i];
         assert(from <= turn && turn <= to, 'Unordered DOM, render callback and frame markers');
         const work = completed(from, to);
@@ -129,11 +130,16 @@ function frameName(frame) {
 }
 const maps = new Map();
 
-export function hotFunctions(profiles, span, nameOf = frameName) {
+export function hotFunctions(profiles, spanOrSpans, nameOf = frameName) {
+  const ranges = Array.isArray(spanOrSpans) ? spanOrSpans : [spanOrSpans];
   const totals = new Map();
   for (const { nodes, intervals } of profiles) {
     for (const { from, to, sample } of intervals) {
-      const overlap = Math.min(to, span.to) - Math.max(from, span.from);
+      let overlap = 0;
+      for (const span of ranges) {
+        const hit = Math.min(to, span.to) - Math.max(from, span.from);
+        if (hit > 0) overlap += hit;
+      }
       if (overlap <= 0) continue;
       const name = nameOf(nodes.get(sample));
       if (name) totals.set(name, (totals.get(name) ?? 0) + overlap);
@@ -154,14 +160,19 @@ function analyze(events, boot, file) {
     profiles.some((profile) => profile.intervals.length),
     'Trace lacks JavaScript CPU samples on the measured threads',
   );
+  const rangesOf = (entry) => (entry.parts ? entry.parts : [entry]);
   const stages = Object.fromEntries(
-    spans(boot, marks).map((span) => [
-      span.id,
-      {
-        ms: rounded((span.to - span.from) / 1000),
-        top: hotFunctions(profiles, span),
-      },
-    ]),
+    spans(boot, marks).map((span) => {
+      const ranges = span.samples ? span.samples.flatMap(rangesOf) : rangesOf(span);
+      const totalUs = ranges.reduce((sum, item) => sum + (item.to - item.from), 0);
+      return [
+        span.id,
+        {
+          ms: rounded(totalUs / 1000),
+          top: hotFunctions(profiles, ranges),
+        },
+      ];
+    }),
   );
   const paints = events
     .filter(
@@ -192,7 +203,7 @@ export function captureTrace(root, directory, file) {
     },
     async stop() {
       const { stream } = await within(
-        10000,
+        20000,
         async () => {
           const complete = new Promise((resolve) => root.once('Tracing.tracingComplete', resolve));
           await root.send('Tracing.end');

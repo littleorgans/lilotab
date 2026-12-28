@@ -9,19 +9,22 @@ import { build, chromeExecutable, load, withBenchChrome } from '../runtime.mjs';
 import { captureTrace, hotFunctions, rendererActivity, scriptsIn, traceMarks } from '../trace.mjs';
 import { summarize } from './report.mjs';
 import { installFixture } from './page.mjs';
-import { MOVES_STAGES, SEARCH_STAGES } from './workload.mjs';
+import { CLOSE_STAGES, MOVES_STAGES, SEARCH_STAGES } from './workload.mjs';
 
 export const CHROME_WARMUP = 5;
 export const CHROME_RUNS = 30;
 
 const ICON_START = 'lilotab:scale-icon-start';
 const ICON_END = 'lilotab:scale-icon-end';
-const inputs = [...MOVES_STAGES, ...SEARCH_STAGES];
+const preIconInputs = [...MOVES_STAGES, ...SEARCH_STAGES];
+const inputs = [...preIconInputs, ...CLOSE_STAGES];
 export const CHROME_STAGES = [
   { id: 'mount', label: 'Initial overlay mount', start: 'listStart', end: 'listEnd' },
   { id: 'firstFrame', label: 'Mount to first frame proxy', start: 'listStart', end: 'firstFrame' },
   { id: 'startToFrame', label: 'Start receipt to first frame proxy', start: 'startReceived', end: 'firstFrame' },
-  ...inputs.flatMap(({ id, label }, i) => inputStages(id, label, i)),
+  ...inputs.flatMap(({ id, label, diagnostic }, i) =>
+    inputStages(id, label, i).map((entry) => (diagnostic ? { ...entry, diagnostic: true } : entry)),
+  ),
   { id: 'iconPatch', label: 'Favicon patch to DOM update', start: 'iconStart', end: 'iconEnd' },
 ];
 
@@ -72,7 +75,7 @@ async function checkView(page, input, icons = false) {
   return { rows: view.rows, elements: view.elements, images: view.images };
 }
 
-async function trial(page, signal) {
+async function trial(page, session, signal) {
   const evaluate = (fn, ...args) => page.evaluate(fn, ...args);
   await page.evaluate(() => globalThis.scaleFixture.open());
   try {
@@ -81,18 +84,20 @@ async function trial(page, signal) {
     marks.keys = [];
     marks.frames = [];
     marks.frameProxies = [];
-    for (const [i, stage] of inputs.entries()) {
+    const sendStage = async (i, stage, icons) => {
       signal.throwIfAborted();
-      const input = await pressKey(page, evaluate, stage.key);
+      const input = await pressKey(page, evaluate, stage.key, true, { session, modifiers: stage.modifiers ?? 0 });
       marks.keys.push(input.key);
       marks.frames.push(input.dom);
       marks.frameProxies.push(input.frame);
-      counts[stage.id] = await checkView(page, i);
-    }
+      counts[stage.id] = await checkView(page, i, icons);
+    };
+    for (const [i, stage] of preIconInputs.entries()) await sendStage(i, stage, false);
     await page.evaluate(() => globalThis.scaleFixture.icons());
     marks.iconStart = (await evaluate(waitForMark, ICON_START)).at;
     marks.iconEnd = (await evaluate(waitForMark, ICON_END)).at;
-    counts.iconPatch = await checkView(page, inputs.length - 1, true);
+    counts.iconPatch = await checkView(page, preIconInputs.length - 1, true);
+    for (const [offset, stage] of CLOSE_STAGES.entries()) await sendStage(preIconInputs.length + offset, stage, true);
     return { ms: Object.fromEntries(spans(marks).map(({ id, from, to }) => [id, to - from])), counts };
   } finally {
     await page.evaluate(() => globalThis.scaleFixture.close());
@@ -105,22 +110,27 @@ export async function withScaleChrome(executable, bundle, directory, signal, run
     assert(pages.length === 1, 'Scale benchmark requires exactly one headless Chrome tab');
     const [page] = pages;
     const root = await browser.target().createCDPSession();
-    await page.bringToFront();
-    await page.evaluate(installFixture, ICON_START, ICON_END);
-    await page.evaluate(armPage, BENCH_ARMED, BENCH_MARK.key, FRAME_BOUNDARIES, RENDER_TURN_MARK);
-    await page.addScriptTag({ path: bundle });
-    const measure = () => within(15000, () => trial(page, signal), 'Headless scale trial');
-    const result = await run({
-      version,
-      root,
-      configure: (overlay) => page.evaluate((data) => globalThis.scaleFixture.configure(data), overlay),
-      async trial() {
-        const loadBefore = load();
-        return { load: loadBefore, ...(await measure()) };
-      },
-    });
-    assert((await browser.pages()).length === 1, 'Unexpected Chrome tab count after a scale run');
-    return result;
+    const session = await page.createCDPSession();
+    try {
+      await page.bringToFront();
+      await page.evaluate(installFixture, ICON_START, ICON_END);
+      await page.evaluate(armPage, BENCH_ARMED, BENCH_MARK.key, FRAME_BOUNDARIES, RENDER_TURN_MARK);
+      await page.addScriptTag({ path: bundle });
+      const measure = () => within(15000, () => trial(page, session, signal), 'Headless scale trial');
+      const result = await run({
+        version,
+        root,
+        configure: (overlay) => page.evaluate((data) => globalThis.scaleFixture.configure(data), overlay),
+        async trial() {
+          const loadBefore = load();
+          return { load: loadBefore, ...(await measure()) };
+        },
+      });
+      assert((await browser.pages()).length === 1, 'Unexpected Chrome tab count after a scale run');
+      return result;
+    } finally {
+      await session.detach().catch(() => {});
+    }
   });
 }
 

@@ -59,7 +59,7 @@ export function titleRuns(row: Pick<ListRow, 'title' | 'site' | 'noise'>, query:
   const { lead, tail } = row.title ? row.noise : NO_NOISE;
   // With no query word nothing is marked, so hold and an empty query skip the folds; a list opens with every row.
   const marking = terms.length > 0;
-  const siteFold = marking ? foldMap(site) : NO_FOLD;
+  const siteFold = marking && site ? foldMap(site) : NO_FOLD;
   const full = row.title || row.site;
   const fullFold = marking ? foldMap(full) : NO_FOLD;
   const drop =
@@ -73,7 +73,13 @@ export function titleRuns(row: Pick<ListRow, 'title' | 'site' | 'noise'>, query:
   if (tail !== null && tail < text.length) flags.fill(NOISE, tail);
   const siteFlags = new Uint8Array(site.length);
   if (marking) {
-    mark(flags, drop ? foldMap(text) : fullFold, terms);
+    // Reuse fullFold's prefix in O(1) when tail starts a code point at the same offset (every 1:1 prefix), else refold.
+    const titleFold = !drop
+      ? fullFold
+      : fullFold.from[tail] === tail && (fullFold.from[tail - 1] ?? -1) < tail
+        ? { ...fullFold, text: fullFold.text.slice(0, tail) }
+        : foldMap(text);
+    mark(flags, titleFold, terms);
     mark(siteFlags, siteFold, terms);
   }
   return { title: runsOf(text, flags), site: runsOf(site, siteFlags) };

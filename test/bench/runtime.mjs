@@ -173,15 +173,36 @@ export const BENCH_CHROME_ARGS = [
   '--run-all-compositor-stages-before-draw',
 ];
 
-export async function withBenchChrome(executable, directory, signal, run) {
+export const MAX_CHROME_PROCESSES = 400;
+export const RENDERER_PROCESS_LIMIT = 24;
+
+function pgrepCount(pattern) {
+  if (!pattern || process.platform === 'win32') return 0;
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const { status, stdout, error } = spawnSync('pgrep', ['-f', escaped], { encoding: 'utf8' });
+  if (error) throw error;
+  if (status === 1) return 0;
+  assert.equal(status, 0, 'Could not count Chrome processes');
+  const lines = stdout.trim();
+  return lines ? lines.split('\n').length : 0;
+}
+
+export function countChromeProcesses(profile) {
+  return {
+    profile: profile ? pgrepCount(profile) : 0,
+    total: pgrepCount('Google Chrome for Testing'),
+  };
+}
+
+export async function withBenchChrome(executable, directory, signal, run, chromeArgs = BENCH_CHROME_ARGS) {
   signal.throwIfAborted();
   const chrome = new BrowserProcess(directory);
   let browser;
   try {
-    browser = await chrome.launch(executable, signal, BENCH_CHROME_ARGS);
+    browser = await chrome.launch(executable, signal, chromeArgs);
     const version = (await browser.version()).split('/').at(-1);
     assert(/^\d+\.\d+\.\d+\.\d+$/.test(version), 'Unexpected Chrome version response');
-    return await run(browser, version);
+    return await run(browser, version, chrome.profile);
   } finally {
     await closeChrome(browser, chrome);
   }
@@ -189,15 +210,15 @@ export async function withBenchChrome(executable, directory, signal, run) {
 
 async function closeChrome(browser, chrome) {
   try {
-    if (browser?.connected) await within(5000, () => browser.close(), 'Close headless Chrome');
+    if (browser?.connected) await within(15000, () => browser.close(), 'Close headless Chrome');
   } catch (error) {
     if (!error.exceeded) throw error;
     // Graceful close can finish during the process check under load.
     console.log('Graceful headless Chrome close timed out. Checking process exit.');
   } finally {
     let exit = await chrome.exited();
-    if (exit.alive || exit.remaining.length) {
-      console.log('Forcing shutdown of the headless benchmark browser.');
+    for (let attempt = 0; attempt < 2 && (exit.alive || exit.remaining.length); attempt++) {
+      if (attempt === 0) console.log('Forcing shutdown of the headless benchmark browser.');
       chrome.forceExit();
       // Check the disposable profile before signalling any remaining process.
       for (const proc of exit.remaining) {
@@ -209,9 +230,15 @@ async function closeChrome(browser, chrome) {
     }
     assert(
       !exit.alive && !exit.remaining.length && !exit.processCheckError,
-      'Could not verify headless Chrome shutdown',
+      'Could not verify headless Chrome shutdown (alive=' +
+        exit.alive +
+        ', remaining=' +
+        exit.remaining.length +
+        ', error=' +
+        (exit.processCheckError ?? 'none') +
+        ')',
     );
-    await within(5000, () => chrome.waitForExit(), 'Reap headless Chrome');
+    await within(10000, () => chrome.waitForExit(), 'Reap headless Chrome');
   }
 }
 

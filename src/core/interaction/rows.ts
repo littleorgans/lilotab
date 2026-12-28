@@ -28,6 +28,7 @@ import {
   searchMove,
   searchOf,
   stepCursor,
+  toClosable,
   toggleSort,
   unlatched,
   withGone,
@@ -141,13 +142,18 @@ export function onExpiry(run: Run, i: Interaction, timer: TimerKind, at: Millis)
 }
 
 // Show the hold list: holding, apply the host's idle policy, visible frame (T-07, T-10, T-14, T-17).
+// Load icons only on the first transition into a visible state so quick taps never trigger favicon reads.
 function show(run: Run, i: Interaction, at: Millis): void {
+  const first = i.state !== 'holding' && i.state !== 'search';
   publish(run, { ...i, state: 'holding' }, at, true);
+  if (first) loadIcons(run, i);
 }
 
 // Latch search: rank the empty query, highlight the cursor's tab (T-18, T-31).
 function latch(run: Run, i: Interaction, at: Millis): void {
+  const first = i.state !== 'holding' && i.state !== 'search';
   publish(run, { ...i, state: 'search', search: searchOf(i, '', i.cursor) }, at, true);
+  if (first) loadIcons(run, i);
 }
 
 // Back to hold with the held key down, as the F press itself shows (T-67).
@@ -161,12 +167,12 @@ function hostReady(run: Run, i: Interaction, at: Millis): void {
   const next = cancelTimer(run, i, 'hostDeadline');
   if (next.entry === 'search') {
     publish(run, { ...next, state: 'search' }, at, false); // T-61
+    loadIcons(run, next);
   } else if (next.due.dwell !== null && !next.open) {
-    setInteraction(run, { ...next, state: 'ready' }); // T-06, T-09
+    setInteraction(run, { ...next, state: 'ready' }); // T-06, T-09: list is hidden; defer loadIcons until visible
   } else {
     show(run, cancelTimer(run, next, 'dwell'), at); // T-07, T-10; kept while pending (T-80)
   }
-  loadIcons(run, i);
 }
 
 export function onStatus(run: Run, i: Interaction, status: HostStatus, at: Millis): void {
@@ -202,15 +208,13 @@ function onReadyInput(run: Run, i: Interaction, input: HostInput, at: Millis): v
   }
 }
 
-// The close key: a closable row closes and leaves the list (T-74, T-75); anything else only applies idle policy (T-76).
+// The close key: a closable row closes and leaves the list (T-74, T-75); otherwise move to the nearest closable row
+// without closing (T-76). Publish the updated frame before closing the tab so the host renders ahead of tab teardown.
 function closeRow(run: Run, i: Interaction, at: Millis): void {
   const target = closable(i);
-  if (!target) {
-    publish(run, i, at, false);
-    return;
-  }
-  emit(run, { kind: 'closeTab', tabId: target.tabId });
-  publish(run, afterMove(i, withGone(i, target.ref)), at, true); // T-80
+  const next = target ? withGone(i, target.ref) : toClosable(i);
+  publish(run, afterMove(i, next), at, next !== i); // T-80
+  if (target) emit(run, { kind: 'closeTab', tabId: target.tabId });
 }
 
 function onHoldInput(run: Run, i: Interaction, input: HostInput, at: Millis): void {

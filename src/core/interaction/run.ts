@@ -55,7 +55,7 @@ export function cancelTimer(run: Run, i: Interaction, timer: TimerKind): Interac
 function sortName(i: Interaction): SortName {
   if (i.sort === 'title') return 'title';
   if (!i.search) return i.snapshot.tabOrder;
-  return words(i.search.query).length ? 'best' : 'recent';
+  return i.search.query && words(i.search.query).length ? 'best' : 'recent';
 }
 
 // copy is the highlighted row's, and none while the hold list is hidden: a quick tap puts no address in the page
@@ -89,7 +89,8 @@ export const startView = (i: Interaction): StartView => ({
   onRelease: i.onRelease,
   look: i.look,
   view: listView(i.snapshot),
-  frame: frameOf(i, false),
+  // Open tab list has no dwell: deliver visible state on start instead of waiting for a ready -> show round-trip.
+  frame: frameOf(i, !i.search && i.quickTap === 'list'),
 });
 
 // Publish a live change: start or restart idle with the mode's length, 5 min for search and the open list (04 4.1,

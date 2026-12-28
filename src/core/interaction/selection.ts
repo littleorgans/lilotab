@@ -3,8 +3,9 @@
 // changes. Neither the hold cursor nor a search result is ever a gone row.
 
 import type { HostInput } from '../protocol/index.ts';
-import { rank, titleKey, titleOrder } from '../ranking/index.ts';
-import { candidates, rowAt, rowOf, type Snapshot } from '../snapshot/index.ts';
+import { byRecency, matchTier, titleKey, titleOrder, titleRanks } from '../ranking/index.ts';
+import { normalize, words } from '../ranking/text.ts';
+import { candidates, rowAt, type Snapshot } from '../snapshot/index.ts';
 import { hasRow, listsRows, sameRow, type Cursor, type RowRef, type TabId } from '../types.ts';
 import { urlParts } from '../url.ts';
 import type { Interaction, SearchState } from './types.ts';
@@ -20,35 +21,164 @@ function seek(at: number, delta: number, length: number, ok: (n: number) => bool
   return at;
 }
 
-// ---- the active order (C-HOLD-29, C-HOLD-31)
+// ---- per-snapshot memoized index (immutable for one gesture; GC'd with the snapshot)
 
-// The row's title key, open or recently closed.
-function keyOf(s: Snapshot, ref: RowRef): string {
-  const row = rowOf(s, ref)?.row;
-  return row ? titleKey(row.title, urlParts(row.url).host) : '';
+interface IndexedRow {
+  readonly ref: RowRef;
+  readonly rawTitle: string;
+  readonly rawUrl: string;
+  readonly closed: boolean;
+  readonly fullscreen: boolean;
+  title: string; // normalized lazily on first non-empty query
+  url: string;
+  titleRank: number; // equivalence-class rank, populated lazily on first title sort
 }
 
-const sorted = (i: Pick<Interaction, 'snapshot' | 'sort'>, refs: readonly RowRef[]): readonly RowRef[] =>
-  i.sort === 'title' ? titleOrder(refs, (ref) => keyOf(i.snapshot, ref)) : refs;
+interface SnapIndex {
+  ordered: IndexedRow[] | null;
+  openRefs: readonly RowRef[] | null;
+  openTitleRefs: readonly RowRef[] | null;
+  normalized: boolean;
+  ranked: boolean;
+  defaultOrders: (readonly number[] | undefined)[];
+  titleOrders: (readonly number[] | undefined)[];
+}
+
+const snapIndex = new WeakMap<Snapshot, SnapIndex>();
+
+function indexOf(s: Snapshot): SnapIndex {
+  let idx = snapIndex.get(s);
+  if (!idx) {
+    idx = {
+      ordered: null,
+      openRefs: null,
+      openTitleRefs: null,
+      normalized: false,
+      ranked: false,
+      defaultOrders: [],
+      titleOrders: [],
+    };
+    snapIndex.set(s, idx);
+  }
+  return idx;
+}
+
+function ensureOrdered(s: Snapshot, idx: SnapIndex): IndexedRow[] {
+  if (!idx.ordered) {
+    const ordered: IndexedRow[] = [];
+    const openRefs: RowRef[] = [];
+    for (const c of candidates(s).sort(byRecency)) {
+      ordered.push({
+        ref: c.ref,
+        rawTitle: c.title,
+        rawUrl: c.url,
+        closed: c.closed,
+        fullscreen: c.fullscreen,
+        title: '',
+        url: '',
+        titleRank: 0,
+      });
+      if (!c.closed) openRefs.push(c.ref);
+    }
+    idx.ordered = ordered;
+    idx.openRefs = openRefs;
+  }
+  return idx.ordered;
+}
+
+function ensureNormalized(ordered: readonly IndexedRow[], idx: SnapIndex): void {
+  if (idx.normalized) return;
+  for (const row of ordered) {
+    row.title = normalize(row.rawTitle);
+    row.url = normalize(row.rawUrl);
+  }
+  idx.normalized = true;
+}
+
+function ensureTitleRanks(ordered: readonly IndexedRow[], idx: SnapIndex): void {
+  if (idx.ranked) return;
+  const ranks = titleRanks(ordered, (row) => titleKey(row.rawTitle, urlParts(row.rawUrl).host));
+  for (let k = 0; k < ordered.length; k++) {
+    const row = ordered[k];
+    const r = ranks[k];
+    if (row && r !== undefined) row.titleRank = r;
+  }
+  idx.ranked = true;
+}
+
+// ---- the active order (C-HOLD-29, C-HOLD-31)
 
 // A window's rows in the active order, gone ones included: the frozen tab order, or title order (T-81).
-export function shownOrder(i: Pick<Interaction, 'snapshot' | 'sort'>, window: number): number[] {
-  const refs = (i.snapshot.windows[window]?.rows ?? []).map((_, row) => ({ window, row }));
-  return sorted(i, refs).map((ref) => ref.row);
+export function shownOrder(i: Pick<Interaction, 'snapshot' | 'sort'>, window: number): readonly number[] {
+  const rows = i.snapshot.windows[window]?.rows;
+  if (!rows) return [];
+  const idx = indexOf(i.snapshot);
+  const cache = i.sort === 'title' ? idx.titleOrders : idx.defaultOrders;
+  let order = cache[window];
+  if (!order) {
+    const indices = rows.map((_, row) => row);
+    order =
+      i.sort === 'title'
+        ? titleOrder(indices, (row) => {
+            const r = rows[row];
+            return r ? titleKey(r.title, urlParts(r.url).host) : '';
+          })
+        : indices;
+    cache[window] = order;
+  }
+  return order;
 }
 
 // ---- search results
 
+function rankSnapshot(i: Pick<Interaction, 'snapshot' | 'gone' | 'sort'>, query: string): readonly RowRef[] {
+  const idx = indexOf(i.snapshot);
+  const ordered = ensureOrdered(i.snapshot, idx);
+  const hasGone = i.gone.length > 0;
+  const q = query ? words(query) : [];
+  if (!q.length) {
+    if (i.sort === 'title') {
+      if (!idx.openTitleRefs) {
+        ensureTitleRanks(ordered, idx);
+        idx.openTitleRefs = ordered
+          .filter((row) => !row.closed)
+          .sort((a, b) => a.titleRank - b.titleRank)
+          .map((row) => row.ref);
+      }
+      return hasGone ? idx.openTitleRefs.filter((ref) => !hasRow(i.gone, ref)) : idx.openTitleRefs;
+    }
+    const open = idx.openRefs ?? [];
+    return hasGone ? open.filter((ref) => !hasRow(i.gone, ref)) : open;
+  }
+  ensureNormalized(ordered, idx);
+  if (i.sort === 'title') {
+    ensureTitleRanks(ordered, idx);
+    const hits: { ref: RowRef; t: 0 | 1 | 2; titleRank: number }[] = [];
+    for (const row of ordered) {
+      if (hasGone && hasRow(i.gone, row.ref)) continue;
+      const t = matchTier(q, row.title, row.url, row.fullscreen);
+      if (t !== null) hits.push({ ref: row.ref, t, titleRank: row.titleRank });
+    }
+    hits.sort((a, b) => a.titleRank - b.titleRank || a.t - b.t);
+    return hits.map((h) => h.ref);
+  }
+  const t0: RowRef[] = [];
+  const t1: RowRef[] = [];
+  const t2: RowRef[] = [];
+  for (const row of ordered) {
+    if (hasGone && hasRow(i.gone, row.ref)) continue;
+    const t = matchTier(q, row.title, row.url, row.fullscreen);
+    if (t === 0) t0.push(row.ref);
+    else if (t === 1) t1.push(row.ref);
+    else if (t === 2) t2.push(row.ref);
+  }
+  return t1.length || t2.length ? t0.concat(t1, t2) : t0;
+}
+
 // Search over every listed row not gone, in the active order, highlighting the given row when it is a result (T-18,
-// T-31, T-55, T-75, C-SRCH-08, C-SRCH-29).
+// T-31, T-35, T-55, T-79, T-82, C-SRCH-08, C-SRCH-29).
 export function searchOf(i: Pick<Interaction, 'snapshot' | 'gone' | 'sort'>, query: string, highlight: Cursor | null) {
-  const results = sorted(
-    i,
-    rank(
-      query,
-      candidates(i.snapshot).filter((c) => !hasRow(i.gone, c.ref)),
-    ),
-  );
+  const results = rankSnapshot(i, query);
   return { query, results, highlight: Math.max(0, highlight ? results.findIndex((r) => sameRow(r, highlight)) : 0) };
 }
 
@@ -152,29 +282,43 @@ export function unlatched(i: Interaction, search: SearchState): Interaction {
 
 // ---- the close key
 
-// The highlighted row when it is an open tab other than the source and not gone (T-74, T-75); else null (T-76). A
-// recently closed row has no rowAt, so it never closes and never goes (03 4.6).
+// An open tab other than the source and not gone (T-74 to T-76). A recently closed row has no rowAt, so it never
+// closes and never goes (03 4.6).
+function closableTab(i: Interaction, ref: RowRef | undefined): TabId | null {
+  const row = ref && !hasRow(i.gone, ref) ? rowAt(i.snapshot, ref) : undefined;
+  return row && row.tabId !== i.source.tabId ? row.tabId : null;
+}
+
+// The highlighted row when it can be closed (T-74, T-75); else null (T-76).
 export function closable(i: Interaction): { ref: RowRef; tabId: TabId } | null {
   const ref = i.search ? highlightOf(i.search) : i.cursor;
-  const row = ref && !hasRow(i.gone, ref) ? rowAt(i.snapshot, ref) : undefined;
-  return ref && row && row.tabId !== i.source.tabId ? { ref, tabId: row.tabId } : null;
+  const tabId = closableTab(i, ref);
+  return ref && tabId !== null ? { ref, tabId } : null;
 }
 
-// T-74: the next row of the shown window not gone in the active order, else the previous one, else window 0's current
-// row.
-function pastGone(i: Interaction): Interaction {
+// The first index from at down the order whose item passes ok, else the last above it, else -1.
+function nearest(length: number, at: number, ok: (n: number) => boolean): number {
+  for (let n = Math.max(at, 0); n < length; n++) if (ok(n)) return n;
+  for (let n = Math.min(at, length) - 1; n >= 0; n--) if (ok(n)) return n;
+  return -1;
+}
+
+// The selection on the nearest row the close key can close: the first from where it stands down the order, else the
+// last above it; i itself when there is none (T-74 to T-76, C-SRCH-25).
+export function toClosable(i: Interaction): Interaction {
+  if (i.search) {
+    const { search } = i;
+    const hit = nearest(search.results.length, search.highlight, (n) => closableTab(i, search.results[n]) !== null);
+    return hit < 0 || hit === search.highlight ? i : { ...i, search: { ...search, highlight: hit } };
+  }
   const { window, row } = i.cursor;
   const order = shownOrder(i, window);
-  const at = order.indexOf(row);
-  const shows = visible(i, window);
-  const next = order.slice(at + 1).find(shows) ?? order.slice(0, at).findLast(shows);
-  return { ...i, cursor: next === undefined ? home(i) : { window, row: next } };
-}
-
-// T-75: rank again without gone rows, keeping the highlight index, or the last result.
-function rerank(i: Interaction, search: SearchState): Interaction {
-  const { query, results } = searchOf(i, search.query, null);
-  return { ...i, search: { query, results, highlight: Math.max(0, Math.min(search.highlight, results.length - 1)) } };
+  const hit = nearest(order.length, order.indexOf(row), (n) => {
+    const r = order[n];
+    return r !== undefined && closableTab(i, { window, row: r }) !== null;
+  });
+  const next = hit < 0 ? undefined : order[hit];
+  return next === undefined || next === row ? i : { ...i, cursor: { window, row: next } };
 }
 
 // T-81 to T-83: the other order, which ends history stepping as an arrow does (C-WIN-06). Search ranks its query again
@@ -187,8 +331,16 @@ export function toggleSort(i: Interaction): Interaction {
   return { ...next, cursor: { window, row: shownOrder(next, window).find(visible(next, window)) ?? row } };
 }
 
-// The only way a row goes: it leaves the list and the selection moves off it in the same value (T-74, T-75).
+// The only way a row goes: it leaves the list and the selection lands safely, then moves to the nearest closable row
+// in the same value (T-74, T-75). In hold, emptying a window falls back to window 0's source tab without skipping it
+// in the same step (C-HOLD-14, C-SRCH-25).
 export function withGone(i: Interaction, ref: RowRef): Interaction {
-  const next = { ...i, gone: [...i.gone, ref] };
-  return next.search ? rerank(next, next.search) : pastGone(next);
+  const next: Interaction = { ...i, gone: [...i.gone, ref] };
+  if (next.search) {
+    const results = next.search.results.filter((r) => !sameRow(r, ref));
+    const highlight = Math.max(0, Math.min(next.search.highlight, results.length - 1));
+    return toClosable({ ...next, search: { ...next.search, results, highlight } });
+  }
+  const landed = toClosable(next);
+  return hasRow(landed.gone, landed.cursor) ? { ...landed, cursor: home(landed) } : landed;
 }

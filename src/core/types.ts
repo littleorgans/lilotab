@@ -40,7 +40,7 @@ export interface SourceTab {
 
 // Normal windows in browser order, never a private one: the adapter guard drops those (C-PRIV-08).
 export interface LiveFacts {
-  windows: readonly { windowId: WindowId; tabs: readonly LiveTab[] }[];
+  windows: readonly { windowId: WindowId; fullscreen: boolean; tabs: readonly LiveTab[] }[];
 }
 export interface LiveTab {
   tabId: TabId;

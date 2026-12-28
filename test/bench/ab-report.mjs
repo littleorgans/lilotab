@@ -24,7 +24,12 @@ function interval(deltaMs, draws) {
 }
 
 function comparison(blocks, id, draws) {
-  const samples = (arm) => arm.flatMap(({ ms }) => (Object.hasOwn(ms, id) ? [ms[id]] : []));
+  const samples = (arm) =>
+    arm.flatMap(({ ms }) => {
+      if (!Object.hasOwn(ms, id)) return [];
+      const value = ms[id];
+      return Array.isArray(value) ? value : [value];
+    });
   const before = blocks.map(({ base }) => samples(base));
   const after = blocks.map(({ candidate }) => samples(candidate));
   const estimate = (values) => sampleStats(values.flat(), unrounded);
@@ -89,7 +94,10 @@ export function summaryMarkdown(result) {
     result.logicalCpus +
       ' logical CPUs, Chrome for Testing ' +
       result.chrome +
-      '. The 1, 5 and 15 minute loads were ' +
+      '. ' +
+      (result.coldProfile ? 'Profile reuse: ' + result.coldProfile + '. ' : '') +
+      (result.idle ? 'After-idle condition: ' + result.idle.description + ' ' : '') +
+      'The 1, 5 and 15 minute loads were ' +
       loadText(result.load.start) +
       ' before measurement and ' +
       loadText(result.load.end) +
@@ -101,7 +109,8 @@ export function summaryMarkdown(result) {
     '',
     ...result.sections.flatMap(({ label, stages, blocks, load, digits }) => {
       const format = (value) => value.toFixed(digits);
-      const stats = ({ medianMs, p95Ms }) => format(medianMs) + ' / ' + format(p95Ms);
+      const stats = ({ medianMs, p95Ms, worstMs }) =>
+        format(medianMs) + ' / ' + format(p95Ms) + ' / ' + format(worstMs);
       const signed = (value) => (value > 0 ? '+' : '') + format(value);
       const delta = ({ deltaMs, lowMs, highMs }) =>
         signed(deltaMs) + ' [' + signed(lowMs) + ', ' + signed(highMs) + ']';
@@ -115,7 +124,7 @@ export function summaryMarkdown(result) {
           loadText(load.candidate) +
           ' for candidate.',
         '',
-        '| Stage | Base median / p95 | Candidate median / p95 | Median Δ [95% interval] | p95 Δ [95% interval] | Keep rule |',
+        '| Stage | Base med / p95 / worst | Candidate med / p95 / worst | Median Δ [95% interval] | p95 Δ [95% interval] | Keep rule |',
         '| --- | ---: | ---: | ---: | ---: | --- |',
         ...stages.map(
           (stage) =>

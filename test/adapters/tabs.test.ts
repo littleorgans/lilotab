@@ -26,6 +26,20 @@ test('AC-34 tabs.lastAccessed: a tab keeps the time it was last active, and a mi
   expect(live.windows[0]?.tabs.map((t) => t.lastAccessed)).toEqual([1_800_000_000_000, null]);
 });
 
+// C-WIN-18: only Chrome fullscreen states map to fullscreen: true.
+test.each<{ state?: chrome.windows.Window['state']; expected: boolean }>([
+  { state: 'fullscreen', expected: true },
+  { state: 'locked-fullscreen', expected: true },
+  { state: 'normal', expected: false },
+  { state: 'maximized', expected: false },
+  { state: 'minimized', expected: false },
+  { state: undefined, expected: false },
+])('C-WIN-18 tabs.fullscreen: window state $state maps to fullscreen $expected', async ({ state, expected }) => {
+  browser.windows = [win(1, { focused: true, ...(state !== undefined ? { state } : {}) })];
+  const live = await createTabs().liveFacts();
+  expect(live.windows[0]?.fullscreen).toBe(expected);
+});
+
 // C-PRIV-08: each row also acts on a normal object, which alone steps.
 test.each<{ name: string; act: (b: FakeBrowser) => void; steps: object[] }>([
   {

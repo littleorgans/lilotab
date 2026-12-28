@@ -25,10 +25,17 @@ type Call =
 class FakeEvent<A extends unknown[]> {
   private readonly listeners: ((...args: A) => unknown)[] = [];
   addListener(listener: (...args: A) => unknown): void {
-    this.listeners.push(listener);
+    if (!this.listeners.includes(listener)) this.listeners.push(listener);
+  }
+  removeListener(listener: (...args: A) => unknown): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+  hasListener(listener: (...args: A) => unknown): boolean {
+    return this.listeners.includes(listener);
   }
   dispatch(...args: A): void {
-    for (const listener of this.listeners) listener(...args);
+    for (const listener of this.listeners.slice()) listener(...args);
   }
 }
 
@@ -69,6 +76,7 @@ export interface FakeWindow {
   type: 'normal' | 'popup';
   focused: boolean;
   incognito: boolean;
+  state?: chrome.windows.Window['state'];
 }
 
 export interface FakeTab extends Omit<LiveTab, 'tabId' | 'iconKey' | 'lastAccessed'> {

@@ -320,6 +320,7 @@ export default defineConfig({
   plugins: lazyPlugins(() => [crx({ manifest }), noExposure(), releaseNotices()]) ?? [],
   build: {
     target: 'chrome148', // the manifest's minimum (C-PERM-04): CSS such as light-dark() and the JS ship unlowered
+    modulePreload: { polyfill: false }, // Chrome 148 natively supports modulepreload (C-PERM-04)
     rolldownOptions: {
       // Pages the worker opens itself, so the manifest never names them: the per tab action popup and the welcome tab.
       input: { popup: POPUP_PAGE, welcome: WELCOME_PAGE },

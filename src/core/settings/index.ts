@@ -3,6 +3,7 @@
 import { isCount, isOneOf, isRecord, type Fields } from '../guards.ts';
 import type { SourceTab } from '../types.ts';
 import { urlParts, type UrlParts } from '../url.ts';
+import { SETTING_VALUES } from './values.ts';
 
 // Effective values, always complete; no version (06 4.1). Ids from the C-SET table.
 export interface Settings {
@@ -42,17 +43,17 @@ export const SCHEMA: {
     section: SettingGroup;
   };
 } = {
-  quickTap: { values: ['flip', 'list'], default: 'flip', section: 'quickTap' },
+  quickTap: { values: SETTING_VALUES.quickTap, default: 'flip', section: 'quickTap' },
   quickScope: { values: ['window', 'all'], default: 'all', section: 'quickTap' },
-  holdDelayMs: { values: [0, 50, 100, 200], default: 50, section: 'quickTap' },
-  tabOrder: { values: ['recent', 'window'], default: 'recent', section: 'tabList' },
+  holdDelayMs: { values: SETTING_VALUES.holdDelayMs, default: 50, section: 'quickTap' },
+  tabOrder: { values: SETTING_VALUES.tabOrder, default: 'recent', section: 'tabList' },
   listSurface: { values: ['overlay', 'popup'], default: 'overlay', section: 'tabList' },
-  onRelease: { values: ['switch', 'keep'], default: 'switch', section: 'tabList' },
+  onRelease: { values: SETTING_VALUES.onRelease, default: 'switch', section: 'tabList' },
   closedTabs: { values: ['off', 'on'], default: 'off', section: 'search' },
   tabCountBadge: { values: ['off', 'on'], default: 'off', section: 'toolbar' },
-  theme: { values: ['dark', 'light', 'system'], default: 'dark', section: 'appearance' },
-  textSize: { values: ['default', 'large'], default: 'default', section: 'appearance' },
-  reduceMotion: { values: ['system', 'always', 'never'], default: 'system', section: 'appearance' },
+  theme: { values: SETTING_VALUES.theme, default: 'dark', section: 'appearance' },
+  textSize: { values: SETTING_VALUES.textSize, default: 'default', section: 'appearance' },
+  reduceMotion: { values: SETTING_VALUES.reduceMotion, default: 'system', section: 'appearance' },
 };
 
 export const FIELDS = Object.keys(SCHEMA) as readonly SettingField[];

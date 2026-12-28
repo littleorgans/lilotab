@@ -323,4 +323,34 @@ describe('TB-04 snapshot.build', () => {
     const facts = live(win(1, 1, tab(1, { title, url: 'https://en.wikipedia.org/' }), 2));
     expect(listView(press(history(facts), facts)).windows[0]?.rows[0]?.noise).toEqual(noise);
   });
+
+  // C-WIN-18: fullscreen survives window reordering, guards missing active tab, projects to listView, and marks only w.current in candidates.
+  it('C-WIN-18 fullscreen survives windowOrder, guards missing active tab, projects to listView and marks only the active row candidate', () => {
+    const facts: LiveFacts = {
+      windows: [
+        { ...win(2, 22, 21, 22), fullscreen: true },
+        win(1, 11, 11, 12),
+        { windowId: 3, fullscreen: true, tabs: [tab(31, { active: false }), tab(32, { active: false })] },
+      ],
+    };
+    const r = history(facts, focus(3), focus(2), focus(1));
+    const s = press(r, facts, { tabOrder: 'window', closedTabs: 'on' }, { tabId: 11, windowId: 1 }, CLOSED);
+    // Window order: source 1, then most recent 2 (fullscreen), then 3 (no eligible active tab -> fullscreen: false).
+    expect(s.windows.map((w) => ({ id: w.windowId, current: w.current, fullscreen: w.fullscreen }))).toEqual([
+      { id: 1, current: 0, fullscreen: false },
+      { id: 2, current: 1, fullscreen: true },
+      { id: 3, current: 0, fullscreen: false },
+    ]);
+    expect(listView(s).windows.map((w) => w.fullscreen)).toEqual([false, true, false]);
+    expect(candidates(s).map((c) => ({ ref: c.ref, closed: c.closed, fullscreen: c.fullscreen }))).toEqual([
+      { ref: { window: 0, row: 0 }, closed: false, fullscreen: false },
+      { ref: { window: 0, row: 1 }, closed: false, fullscreen: false },
+      { ref: { window: 1, row: 0 }, closed: false, fullscreen: false },
+      { ref: { window: 1, row: 1 }, closed: false, fullscreen: true },
+      { ref: { window: 2, row: 0 }, closed: false, fullscreen: false },
+      { ref: { window: 2, row: 1 }, closed: false, fullscreen: false },
+      { ref: { window: 3, row: 0 }, closed: true, fullscreen: false },
+      { ref: { window: 3, row: 1 }, closed: true, fullscreen: false },
+    ]);
+  });
 });

@@ -4,8 +4,10 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
   classify,
+  closeKeyKind,
   queryInput,
   type Classified,
+  type CloseKeyKind,
   type HostInput,
   type KeyContext,
   type KeyFacts,
@@ -330,6 +332,42 @@ const rows: Row[] = [
     expected: kept({ kind: 'close' }),
   },
   {
+    name: 'K-33 C-SRCH-25: search, a repeated Ctrl+Cmd+W sends nothing and is swallowed',
+    facts: keyFacts('w', { meta: true, ctrl: true, repeat: true }),
+    context: SEARCH,
+    expected: kept(null),
+  },
+  {
+    name: 'K-38 C-SRCH-25: hold, a repeated held X sends nothing and is swallowed',
+    facts: cmd('x', { repeat: true }),
+    context: HOLD,
+    expected: kept(null),
+  },
+  {
+    name: 'K-14 C-SRCH-15 C-SRCH-25: search, Cmd+X with text selected cuts in the field',
+    facts: cmd('x'),
+    context: { ...SEARCH, field: { text: true, selected: true } },
+    expected: seen(null),
+  },
+  {
+    name: 'K-14 C-SRCH-25: search, plain x types into the field',
+    facts: keyFacts('x'),
+    context: SEARCH,
+    expected: seen(null),
+  },
+  {
+    name: 'K-38 K-04 C-SRCH-25: hold, a binding letter X steps before it closes',
+    facts: cmd('x'),
+    context: { ...HOLD, binding: binding('meta', 'X') },
+    expected: kept({ kind: 'step', delta: 1 }),
+  },
+  {
+    name: 'K-38 K-29 C-SRCH-25: open, with a binding letter X, bare X does not close',
+    facts: keyFacts('x'),
+    context: { ...OPEN, binding: binding('meta', 'X') },
+    expected: kept({ kind: 'activity' }),
+  },
+  {
     name: 'K-33 K-03: hold with an Alt binding, the close key without the held key is a release',
     facts: keyFacts('w', { meta: true, ctrl: true }),
     context: { ...HOLD, binding: binding('alt', 'Q') },
@@ -449,5 +487,47 @@ describe('TB-10 keymap.classify', () => {
   it('K-09 K-19 C-SRCH-11: composition edits send no query until composition ends', () => {
     expect(queryInput('café', '', true)).toBeNull();
     expect(queryInput('café', '', false)).toEqual({ kind: 'query', text: 'café' });
+  });
+
+  // C-HOLD-38, C-SRCH-25: the key closeKeyKind names closes, across platform, mode and shortcut kind.
+  it.each<{ name: string; context: KeyContext; kind: CloseKeyKind; facts: KeyFacts }>([
+    { name: 'macOS hold', context: HOLD, kind: 'letter', facts: cmd('x') },
+    { name: 'macOS open', context: OPEN, kind: 'letter', facts: keyFacts('x') },
+    { name: 'macOS search', context: SEARCH, kind: 'platform', facts: cmd('x') },
+    { name: 'macOS toolbar search (no binding)', context: TOOLBAR, kind: 'platform', facts: cmd('x') },
+    {
+      name: 'elsewhere hold',
+      context: { ...HOLD, binding: CTRL_SHIFT_E, mac: false },
+      kind: 'letter',
+      facts: keyFacts('x', { ctrl: true }),
+    },
+    { name: 'elsewhere search', context: ELSEWHERE, kind: 'platform', facts: keyFacts('x', { ctrl: true }) },
+    {
+      name: 'elsewhere toolbar search (no binding)',
+      context: { ...TOOLBAR, mac: false },
+      kind: 'platform',
+      facts: keyFacts('x', { ctrl: true }),
+    },
+    {
+      name: 'macOS shortcut letter X in hold',
+      context: { ...HOLD, binding: binding('meta', 'X') },
+      kind: 'chord',
+      facts: keyFacts('w', { meta: true, ctrl: true }),
+    },
+    {
+      name: 'macOS shortcut letter X in search',
+      context: { ...SEARCH, binding: binding('meta', 'X') },
+      kind: 'chord',
+      facts: keyFacts('w', { meta: true, ctrl: true }),
+    },
+    {
+      name: 'elsewhere shortcut letter X in search',
+      context: { ...ELSEWHERE, binding: binding('alt', 'X') },
+      kind: 'chord',
+      facts: keyFacts('w', { ctrl: true, alt: true }),
+    },
+  ])('K-38 C-HOLD-38: closeKeyKind names a key that closes ($name)', ({ context, kind, facts }) => {
+    expect(closeKeyKind(context.binding, context.mode)).toBe(kind);
+    expect(classify(facts, context)).toEqual(kept({ kind: 'close' }));
   });
 });

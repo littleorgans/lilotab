@@ -6,6 +6,7 @@
 
 .panel {
   --row: 32px;
+  --foot: 22px;
   --text: 13px;
   --small: 11px;
   --icon: 16px;
@@ -61,6 +62,7 @@
 /* Text size Large grows row text and row height, and the age box (C-A11Y-05). */
 .panel.large {
   --row: 40px;
+  --foot: 25px;
   --text: 16px;
   --small: 13px;
   --age: 28px;
@@ -239,6 +241,10 @@
   flex: 0 1 auto;
   min-height: 0;
   height: calc(var(--rows) * var(--row) + var(--top) + var(--pad));
+  max-height: calc(
+    round(down, var(--max) - var(--edge) - var(--head, 0px) - var(--foot) - var(--top) - var(--pad), var(--row)) +
+      var(--top) + var(--pad)
+  );
   margin: 0;
   padding: var(--top) var(--pad) var(--pad);
 }
@@ -247,7 +253,8 @@
   --top: 4px;
   --head: calc(var(--icon) + 2 * var(--inset) + 2 * var(--pad));
 }
-.head ~ .search {
+.head ~ .search,
+.head ~ .empty {
   --head: calc(var(--row) + 2 * var(--pad));
 }
 .list {
@@ -255,10 +262,6 @@
   --w: calc(100% - 2 * var(--pad)); /* the rows' width */
 
   position: relative;
-  max-height: calc(
-    round(down, var(--max) - var(--edge) - var(--head, 0px) - var(--top) - var(--pad), var(--row)) + var(--top) +
-      var(--pad)
-  );
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -298,23 +301,60 @@
   display: none;
 }
 
-/* The kept list's hint line (C-TAP-12): one quiet line under the rows. */
+/* The hint line (C-HOLD-38, C-TAP-12): one quiet line at a fixed height under the rows, aligned with row icons. */
 .foot {
+  box-sizing: border-box;
   flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--inset);
+  container: foot / inline-size;
+  height: var(--foot);
   margin: 0;
-  padding: 0 var(--inset) var(--pad);
+  padding: 0 calc(var(--pad) + var(--inset)) var(--pad);
+  overflow: hidden;
   color: var(--fg2);
   font-size: var(--small);
+  line-height: calc(var(--foot) - var(--pad));
+  white-space: nowrap;
 }
-.foot:empty {
+.foot-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.foot-short {
   display: none;
+}
+.foot-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.panel.large .foot {
+  gap: var(--pad);
+}
+.panel.large .foot-full {
+  display: none;
+}
+.panel.large .foot-short {
+  display: inline;
+}
+@container foot (max-width: 480px) {
+  .foot-full {
+    display: none;
+  }
+  .foot-short {
+    display: inline;
+  }
 }
 
 /* "Could not copy" or a sort toggle for 2 s (C-SRCH-26, C-HOLD-30): one row over the list's last row slot, out of
    layout. */
 .notice {
   position: absolute;
-  inset: auto var(--pad) var(--pad);
+  inset: auto var(--pad) calc(var(--pad) + var(--foot));
   display: grid;
   place-items: center;
   height: var(--row);
@@ -335,6 +375,15 @@
   margin: 0;
 }
 
+/* The closed row while it fades out in place during a close fold (C-HOLD-39). */
+.row.fading {
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  margin: 0;
+  pointer-events: none;
+}
+
 /* The selected row: a neutral fill and a 3 px accent bar 4 px inside its left edge (C-HOLD-36). */
 .row {
   position: relative;
@@ -346,10 +395,11 @@
   border-radius: var(--radius);
   white-space: nowrap;
 }
-/* Fixed heights keep scroll geometry. Paint containment changes pixel rounding, so use it only away
-   from the viewport (C-HOLD-19). */
-.list.contain-rows > .row:not(.near-viewport) {
-  content-visibility: auto;
+/* Virtualized row placeholders: hold exact scroll height outside the mounted window (C-HOLD-19). */
+.spacer {
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
 }
 /* A click commits in search (C-A11Y-03), so the row under the pointer takes a faint tint; the bar stays the only
    selection cue. */
@@ -448,9 +498,10 @@ mark {
   mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
 }
 
-/* Pin and sound share one 12 px box; a static pin takes the age's quiet ink, the live sound keeps --fg2 (C-HOLD-25). */
+/* Pin, sound and fullscreen share one 12 px box; a static pin takes the age's quiet ink, live badges keep --fg2 (C-HOLD-25, C-WIN-18). */
 .pin,
-.sound {
+.sound,
+.fullscreen {
   flex: none;
   width: 12px;
   height: 12px;
@@ -459,12 +510,18 @@ mark {
 .pin {
   fill: var(--fg3);
 }
-.cell .sound {
+.cell .sound,
+.cell .fullscreen {
   position: absolute;
   top: 2px;
-  right: 2px;
   width: 10px;
   height: 10px;
+}
+.cell .sound {
+  right: 2px;
+}
+.cell .fullscreen {
+  left: 2px;
 }
 
 /* Marker and closed mark share one fixed box, a 12 px mark and a digit, so the host ends at one x on every search row;

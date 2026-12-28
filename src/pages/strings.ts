@@ -39,9 +39,6 @@ export const SETTING_TEXT: {
   reduceMotion: { label: 'Reduce motion', values: { system: 'Match system', always: 'Always', never: 'Never' } },
 };
 
-// Held key names, as the contract writes them (C-KEY-03).
-export const KEY_NAMES = { meta: 'Cmd', ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift' } as const;
-
 // The shortcut rows, on the settings page and the welcome tab.
 export const SHORTCUT_TEXT = {
   switchLabel: 'Switch tabs', // C-SET-01
@@ -105,7 +102,7 @@ export const KEYS_TEXT = {
     ['Page Up, Page Down', 'Move by a page'], // C-HOLD-37, C-SRCH-24
     ['Enter', 'Switch (search, open list)'],
     ['Esc', 'Clear the search, then close'],
-    [`${chord}+W`, 'Close the tab'], // C-SRCH-25
+    [`X, ${mod}+X in search, ${chord}+W`, 'Close the tab'], // C-SRCH-25
     [`${mod}+C, ${chord}+C`, 'Copy the address'], // C-SRCH-26
     [`Shift+${mod}+C, Shift+${chord}+C`, 'Copy the title and address'],
   ],

@@ -100,7 +100,7 @@ describe('TB-11 protocol.parse', () => {
     };
     const snapshot: Snapshot = {
       source: { tabId: 1, windowId: 1 },
-      windows: [{ windowId: 1, current: 0, rows: [snapRow] }],
+      windows: [{ windowId: 1, current: 0, fullscreen: false, rows: [snapRow] }],
       quick: null,
       initial: { window: 0, row: 0 },
       stack: null,
@@ -113,7 +113,7 @@ describe('TB-11 protocol.parse', () => {
   });
 
   it('C-WIN-01 C-WIN-14: a window with no eligible tabs leaves a valid start message', () => {
-    const facts = live(win(1, 1, 1), { windowId: 2, tabs: [] }, win(3, 3, 3));
+    const facts = live(win(1, 1, 1), { windowId: 2, fullscreen: false, tabs: [] }, win(3, 3, 3));
     const snapshot = buildSnapshot(history(facts), facts, DEFAULTS, { tabId: 1, windowId: 1 }, [], 0);
     if (!snapshot) throw new Error('no snapshot');
 
@@ -132,7 +132,13 @@ describe('TB-11 protocol.parse', () => {
     { name: "C-SET-19: quickTap 'list'", start: startView({ quickTap: 'list' }) },
     {
       name: 'C-HOLD-25: an audible row',
-      start: startView({ view: { windows: [{ current: 0, rows: [row('A', { audible: true })] }], closed: [] } }),
+      start: startView({
+        view: { windows: [{ current: 0, fullscreen: false, rows: [row('A', { audible: true })] }], closed: [] },
+      }),
+    },
+    {
+      name: 'C-WIN-18: a fullscreen window',
+      start: startView({ view: { windows: [{ current: 0, fullscreen: true, rows: [row('A')] }], closed: [] } }),
     },
     {
       name: 'C-SRCH-27: a recently closed row',
@@ -145,6 +151,7 @@ describe('TB-11 protocol.parse', () => {
           windows: [
             {
               current: 0,
+              fullscreen: false,
               rows: [row('(3) Inbox - Gmail', { noise: { lead: 4, tail: 9 }, age: { n: 4, unit: 'w' }, dup: 0 })],
             },
           ],
@@ -168,14 +175,25 @@ describe('TB-11 protocol.parse', () => {
   it.each([
     {
       name: 'C-HOLD-25: a row without audible',
-      start: { ...startView(), view: { windows: [{ current: 0, rows: [rowWithoutAudible] }], closed: [] } },
+      start: {
+        ...startView(),
+        view: { windows: [{ current: 0, fullscreen: false, rows: [rowWithoutAudible] }], closed: [] },
+      },
     },
     {
       name: 'C-HOLD-25: audible of the wrong type',
       start: {
         ...startView(),
-        view: { windows: [{ current: 0, rows: [{ ...row('A'), audible: 'yes' }] }], closed: [] },
+        view: { windows: [{ current: 0, fullscreen: false, rows: [{ ...row('A'), audible: 'yes' }] }], closed: [] },
       },
+    },
+    {
+      name: 'C-WIN-18: a window without fullscreen',
+      start: { ...startView(), view: { windows: [{ current: 0, rows: [row('A')] }], closed: [] } },
+    },
+    {
+      name: 'C-WIN-18: fullscreen of the wrong type',
+      start: { ...startView(), view: { windows: [{ current: 0, fullscreen: 'yes', rows: [row('A')] }], closed: [] } },
     },
     {
       name: 'C-SRCH-27: a view without closed',
@@ -187,7 +205,10 @@ describe('TB-11 protocol.parse', () => {
       { name: 'C-HOLD-33: a negative duplicate group', over: { dup: -1 } },
     ].map(({ name, over }) => ({
       name,
-      start: { ...startView(), view: { windows: [{ current: 0, rows: [{ ...row('A'), ...over }] }], closed: [] } },
+      start: {
+        ...startView(),
+        view: { windows: [{ current: 0, fullscreen: false, rows: [{ ...row('A'), ...over }] }], closed: [] },
+      },
     })),
     { name: 'C-SET-19: no quickTap', start: startWithoutQuickTap },
     { name: "C-SET-19: unknown quickTap 'tap'", start: { ...startView(), quickTap: 'tap' } },

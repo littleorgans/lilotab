@@ -4,6 +4,7 @@
 // is the source window, 11 its current tab. Times count from the press.
 
 import { describe, it } from 'vite-plus/test';
+import { live, tab, win as windowFacts } from './data-fixtures.ts';
 import {
   CLOSED,
   LIVE,
@@ -186,9 +187,28 @@ describe('TB-01 interaction.holdGesture', () => {
       expect: { state: 'holding', shown: 12, closed: 14 },
     },
     {
-      name: 'T-76 C-SRCH-25: the close key on the current tab does nothing',
+      name: 'T-76 C-SRCH-25: the close key on the current tab moves to the next closable row without closing',
       events: [...HOLD, move(60, -1), close(70)],
-      expect: { state: 'holding', shown: 11, closed: null },
+      expect: { state: 'holding', shown: 13, closed: null },
+    },
+    {
+      name: 'T-74 T-76 C-SRCH-25: the next close key after moving off the current tab closes that row',
+      events: [...HOLD, move(60, -1), close(70), close(80)],
+      expect: { state: 'holding', shown: 12, closed: 13 },
+    },
+    {
+      name: 'T-74 C-SRCH-25: closing a row above the current tab passes over it',
+      settings: { tabOrder: 'window' },
+      live: live(
+        windowFacts(1, 12, tab(11, { title: 'Alpha' }), tab(12, { title: 'Beta' }), tab(13, { title: 'Gamma' })),
+      ),
+      events: [press(0, 12), ready(10), tick(50), close(60)],
+      expect: { state: 'holding', shown: 13, closed: 11 },
+    },
+    {
+      name: 'T-76 C-HOLD-27: the close key before the list shows closes nothing',
+      events: [press(0), ready(10), close(20)],
+      expect: { state: 'ready', closed: null },
     },
     // Window 2 Recent rows: 21, 22, 23; Right shows 21.
     {
@@ -710,9 +730,41 @@ describe('TB-03 interaction.search', () => {
     },
     // The empty query lists 11, 21, 13, 12, 22, 14, 23; the latch highlights 13, the third.
     {
-      name: 'T-75 C-SRCH-25: the close key ranks again without the gone row and keeps the highlight index',
+      name: 'T-75 C-SRCH-25: the close key drops the gone row and keeps the highlight index',
       events: [...SEARCH, close(70)],
       expect: { state: 'search', shown: 12, closed: 13 },
+    },
+    // Query "e" lists 22, 21, 12, 14, 23, 11 (source), 13.
+    {
+      name: 'T-75 C-SRCH-25: closing a search result above the current tab passes over it',
+      events: [...SEARCH, query(70, 'e'), jump(80, 'last'), move(90, -1), move(100, -1), close(110)],
+      expect: { state: 'search', shown: 13, closed: 23 },
+    },
+    {
+      name: 'T-75 C-SRCH-25: with only closable results above left, the highlight moves up past the current tab',
+      events: [...SEARCH, query(70, 'e'), jump(80, 'last'), close(90)],
+      expect: { state: 'search', shown: 23, closed: 13 },
+    },
+    {
+      name: 'T-75 C-SRCH-25: closing the last closable search result leaves the highlight on the current tab',
+      live: live(windowFacts(1, 11, tab(11, { title: 'Alpha' }), tab(12, { title: 'Alpha Two' }))),
+      events: [...SEARCH, query(70, 'alpha'), move(80, 1), close(90)],
+      expect: { state: 'search', shown: 11, closed: 12 },
+    },
+    // Query "a" with Omega closed lists 11, 13, 12, 14, 21, 23, Omega (closed), 22.
+    {
+      name: 'T-75 C-SRCH-25: closing a search result above a recently closed row passes over it',
+      settings: CLOSED_ON,
+      events: [
+        toolbar(0, { closed: CLOSED }),
+        ready(10),
+        query(20, 'a'),
+        jump(30, 'last'),
+        move(40, -1),
+        move(50, -1),
+        close(60),
+      ],
+      expect: { state: 'search', shown: 22, closed: 23 },
     },
     {
       name: 'T-59 C-HOLD-14: a search stale pick after close switches nothing before tabRemoved',

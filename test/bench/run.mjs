@@ -3,56 +3,78 @@ import fs from 'node:fs';
 import { cpus } from 'node:os';
 import path from 'node:path';
 import { scrub } from '../chrome/support.mjs';
-import { COLD_PROFILE, overlayPair } from './overlay.mjs';
+import { COLD_PROFILE, chromeArgsForTabs, idleSpec, withOverlaySession } from './overlay.mjs';
 import { RESULT_SCHEMA, compare, summarize, summaryMarkdown } from './results.mjs';
 import { traceRun } from './trace.mjs';
-import {
-  BENCH_CHROME_ARGS,
-  benchSignal,
-  build,
-  chromeExecutable,
-  command,
-  load,
-  utc,
-  withBenchLock,
-} from './runtime.mjs';
+import { benchSignal, build, chromeExecutable, command, load, utc, withBenchLock } from './runtime.mjs';
 
 function options(args) {
   let tabs = 100,
-    runs = 20;
+    windows = null,
+    runs = 20,
+    idleMode = 'natural';
   for (let i = 0; i < args.length; i += 2) {
     const [flag, value] = args.slice(i, i + 2);
+    if (flag === '--idle') {
+      assert(value === 'natural' || value === 'stop', 'Expected --idle natural or --idle stop');
+      idleMode = value;
+      continue;
+    }
     const count = Number(value);
-    assert(/^\d+$/.test(value ?? '') && Number.isSafeInteger(count), 'Expected a whole number for --tabs or --runs');
+    assert(
+      /^\d+$/.test(value ?? '') && Number.isSafeInteger(count),
+      'Expected a whole number for --tabs, --windows or --runs',
+    );
     if (flag === '--tabs') tabs = count;
+    else if (flag === '--windows') windows = count;
     else if (flag === '--runs') runs = count;
-    else throw new Error('Usage: just bench [--tabs N] [--runs N]');
+    else throw new Error('Usage: just bench [--tabs N] [--windows N] [--runs N] [--idle natural|stop]');
   }
-  assert(tabs >= 3 && tabs <= 100, 'Benchmark tab count must be between 3 and 100');
+  assert(tabs >= 3 && tabs <= 500, 'Benchmark tab count must be between 3 and 500');
+  windows ??= tabs <= 100 ? 1 : Math.min(9, Math.floor(tabs / 2));
+  assert(windows >= 1 && (windows === 1 || windows * 2 <= tabs), 'Window count must leave at least 2 tabs per window');
   assert(runs >= 1, 'At least one sample per worker condition is required');
-  return { tabs, runs };
+  return { tabs, windows, runs, idleMode };
 }
 
-async function measure({ tabs, runs }, output, directory, signal) {
+async function measure({ tabs, windows, runs, idleMode }, output, directory, signal) {
   const start = load();
   const executable = await chromeExecutable();
-  const trials = [];
-  const config = { executable, directory, tabs, extension: path.resolve('dist-timing'), signal };
-  for (let i = 0; i < runs; i++) {
-    trials.push(...(await overlayPair(config)).trials);
-    if ((i + 1) % 5 === 0 || i + 1 === runs)
-      console.log('Completed ' + (i + 1) + ' of ' + runs + ' cold and warm pairs.');
-  }
-  const { chrome, traces } = await overlayPair(config, (root, boot) => traceRun(root, output, boot));
-  return {
-    chrome,
-    coldProfile: COLD_PROFILE,
-    load: { start, end: load() },
-    trials,
-    traces,
-    stages: summarize(trials),
-    chromeShutdownVerified: true,
+  const config = {
+    executable,
+    directory,
+    tabs,
+    windows,
+    extension: path.resolve('dist-timing'),
+    signal,
+    idleMode,
   };
+  return await withOverlaySession(config, async (session) => {
+    const trials = [];
+    await session.beginIdle();
+    for (let i = 0; i < runs; i++) {
+      const pair = await session.runPair(undefined, { prepareNextIdle: true });
+      trials.push(...pair.trials);
+      if ((i + 1) % 5 === 0 || i + 1 === runs)
+        console.log('Completed ' + (i + 1) + ' of ' + runs + ' after-idle and warm pairs.');
+    }
+    const { traces } = await session.runPair((root, boot) => traceRun(root, output, boot), {
+      prepareNextIdle: false,
+    });
+    const { chrome, tabState, chromeProcesses } = session.meta();
+    return {
+      chrome,
+      coldProfile: COLD_PROFILE,
+      idle: idleSpec(idleMode),
+      tabState,
+      chromeProcesses,
+      load: { start, end: load() },
+      trials,
+      traces,
+      stages: summarize(trials),
+      chromeShutdownVerified: true,
+    };
+  });
 }
 
 async function bench(config) {
@@ -77,9 +99,10 @@ async function bench(config) {
       dirty,
       started: utc(now),
       tabs: config.tabs,
+      windows: config.windows,
       runsPerBoot: config.runs,
       logicalCpus: cpus().length,
-      chromeArgs: BENCH_CHROME_ARGS,
+      chromeArgs: chromeArgsForTabs(config.tabs, config.windows),
       ...data,
     };
     fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });
@@ -100,7 +123,10 @@ try {
     assert(args.length === 3, 'Usage: just bench compare BEFORE AFTER');
     console.log(compare(args[1], args[2]));
   } else if (args[0] === 'ab') {
-    assert(args.length >= 3, 'Usage: just bench ab BASE CANDIDATE [--tabs N] [--runs N]');
+    assert(
+      args.length >= 3,
+      'Usage: just bench ab BASE CANDIDATE [--tabs N] [--windows N] [--runs N] [--idle natural|stop]',
+    );
     const { overlayAB } = await import('./overlay-ab.mjs');
     await overlayAB(args.slice(1, 3), options(args.slice(3)));
   } else {

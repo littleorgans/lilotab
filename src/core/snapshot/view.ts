@@ -82,6 +82,7 @@ export function listView(s: Snapshot): ListView {
   return {
     windows: s.windows.map((w, window) => ({
       current: w.current,
+      fullscreen: w.fullscreen,
       rows: w.rows.map((row, i) =>
         listRow(row, row.tabId === s.source.tabId ? null : ageOf(s.wall, row.lastAccessed), dups[window]?.[i] ?? null),
       ),

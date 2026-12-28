@@ -218,12 +218,20 @@ export class ScenarioFixtures {
       `(()=>{const native=${api}.${name};(__h1.originals??=[]).push([${api},${JSON.stringify(name)},native]);${api}.${name}=(${replacement})(native);return true})()`,
     );
   }
-  // chrome.windows.getAll reports audible true for the Audio fixture only.
-  audible() {
+  // chrome.windows.getAll reports audible true for tabId (default: the Audio fixture) only.
+  audible(tabId = this.c.audio.id) {
     return this.#fake(
       'chrome.windows',
       'getAll',
-      `(native)=>async(...args)=>(await native(...args)).map(w=>({...w,tabs:w.tabs?.map(t=>({...t,audible:t.id===${this.c.audio.id}}))}))`,
+      `(native)=>async(...args)=>(await native(...args)).map(w=>({...w,tabs:w.tabs?.map(t=>({...t,audible:t.id===${tabId}}))}))`,
+    );
+  }
+  // chrome.windows.getAll reports only the listed window ids (default: source window alone), for solo and Y: 2 -> 1 checks.
+  singleWindow(windowIds = [this.c.source.windowId]) {
+    return this.#fake(
+      'chrome.windows',
+      'getAll',
+      `(native)=>async(...args)=>(await native(...args)).filter(w=>${JSON.stringify(windowIds)}.includes(w.id))`,
     );
   }
   // chrome.commands.getAll reports the switch command bound to text, as the worker and pages read it per press.

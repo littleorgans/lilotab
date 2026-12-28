@@ -57,7 +57,7 @@ export interface ListRow {
   dup: number | null; // the duplicate group, shared by every open row of one address (C-HOLD-33)
 }
 export interface ListView {
-  windows: readonly { current: number; rows: readonly ListRow[] }[]; // [0] is the source window
+  windows: readonly { current: number; fullscreen: boolean; rows: readonly ListRow[] }[]; // [0] is the source window
   closed: readonly ListRow[]; // recently closed rows, only ever search results (C-SRCH-27)
 }
 
@@ -167,11 +167,19 @@ export function fitText(s: string, max: number): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
-const ICON_PREFIX = 'data:image/png;base64,';
+export const ICON_PREFIX = 'data:image/png;base64,';
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const ICON_CACHE_MAX = 1000;
+const validIcons = new Set<IconSrc>();
 
-// raw itself when it is a valid IconSrc, else null: the placeholder (C-ICON-03).
+// raw itself when it is a valid IconSrc, else null: the placeholder (C-ICON-03). Memoized in a bounded Set so repeated
+// identical data URIs across tabs sharing a favicon still pass 05-events.md:274 literally without redundant regex scans.
 export function iconSrc(raw: string | null): IconSrc | null {
-  if (raw === null || raw.length > ICON_MAX || !raw.startsWith(ICON_PREFIX)) return null;
-  return BASE64.test(raw.slice(ICON_PREFIX.length)) ? raw : null;
+  if (raw === null) return null;
+  if (validIcons.has(raw)) return raw;
+  if (raw.length > ICON_MAX || !raw.startsWith(ICON_PREFIX)) return null;
+  if (!BASE64.test(raw.slice(ICON_PREFIX.length))) return null;
+  if (validIcons.size >= ICON_CACHE_MAX) validIcons.clear();
+  validIcons.add(raw);
+  return raw;
 }

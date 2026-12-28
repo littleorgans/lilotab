@@ -6,11 +6,14 @@ import { fault, reportCode } from '../../diagnostics.ts';
 
 const BACKGROUND = '#6e6e73'; // neutral grey
 const TEXT = '#ffffff';
+const RECOUNT_DEBOUNCE_MS = 150;
 
-export function createBadge(liveFacts: () => Promise<LiveFacts>) {
+export function createBadge(liveFacts: () => Promise<LiveFacts>, onTabCreated?: () => void) {
   let on = false;
+  let wired = false;
   let reading = false;
   let dirty = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const setText = (text: string): void => {
     void chrome.action.setBadgeText({ text }).catch(fault);
@@ -35,26 +38,49 @@ export function createBadge(liveFacts: () => Promise<LiveFacts>) {
   }
 
   const schedule = (): void => {
-    if (on) void recount();
+    if (!on) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (on) void recount();
+    }, RECOUNT_DEBOUNCE_MS);
+  };
+
+  const onCreated = (): void => {
+    onTabCreated?.();
+    schedule();
+  };
+
+  const onRemoved = (_tabId: number, { isWindowClosing }: { isWindowClosing: boolean }): void => {
+    if (!isWindowClosing) schedule();
   };
 
   return {
-    show(next: boolean): void {
+    show(next: boolean, initial?: LiveFacts | null): void {
       on = next;
+      clearTimeout(timer);
+      timer = undefined;
       if (!on) {
+        dirty = false;
+        // Drop tabs.onCreated while Off so background tab opens do not wake a sleeping MV3 worker (C-SW-03, C-SET-27).
+        if (wired) chrome.tabs.onCreated.removeListener(onCreated);
         setText('');
         return;
       }
+      if (wired && !chrome.tabs.onCreated.hasListener(onCreated)) chrome.tabs.onCreated.addListener(onCreated);
       void chrome.action.setBadgeBackgroundColor({ color: BACKGROUND }).catch(fault);
       void chrome.action.setBadgeTextColor({ color: TEXT }).catch(fault);
-      void recount();
+      if (initial) setText(badgeText(initial));
+      else void recount();
     },
-    // Registered synchronously at top level, so each event wakes the worker (C-SW-03).
+    // Registered synchronously at top level, so each event wakes the worker while enabled (C-SW-03, C-SET-27).
     onEvent(): void {
-      chrome.tabs.onCreated.addListener(schedule);
-      chrome.tabs.onRemoved.addListener(schedule);
+      wired = true;
+      chrome.tabs.onCreated.addListener(onCreated);
+      chrome.tabs.onRemoved.addListener(onRemoved);
       chrome.tabs.onAttached.addListener(schedule);
       chrome.tabs.onDetached.addListener(schedule);
+      chrome.windows.onRemoved.addListener(schedule);
     },
   };
 }

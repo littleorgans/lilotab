@@ -43,6 +43,9 @@ export interface KeyContext {
 
 // copy: the host copies the painted row's address, or its title and address, in the key handler (K-34).
 export type CopyKind = 'url' | 'titleUrl';
+// Which close key to show in the list hint (C-HOLD-38): X in hold, Cmd+X / Ctrl+X in search, or Ctrl+Cmd+W /
+// Ctrl+Alt+W when the shortcut's own letter is X.
+export type CloseKeyKind = 'letter' | 'platform' | 'chord';
 export interface Classified {
   input: HostInput | null;
   swallow: boolean;
@@ -87,22 +90,32 @@ const isChord = (f: KeyFacts, mac: boolean, letter: string, shift: boolean): boo
   sameMods(f, { meta: mac, ctrl: true, alt: !mac, shift }) &&
   (mac ? isToken(f, letter) : f.key.toUpperCase() === letter);
 
-const isCloseKey = (f: KeyFacts, mac: boolean): boolean => isChord(f, mac, 'W', false); // K-33
+const xCloses = (b: Binding | null): boolean => b?.key !== 'X';
+
+// The close key to name in the list hint (C-HOLD-38, C-SRCH-25).
+export function closeKeyKind(binding: Binding | null, mode: HostMode): CloseKeyKind {
+  if (!xCloses(binding)) return 'chord';
+  return mode === 'hold' ? 'letter' : 'platform';
+}
+
+// A list letter key (S for sort, X for close): held in closed hold and held or not in an open list (K-35, K-36, K-38);
+// in search held plus letter, or the platform chord Cmd+letter on macOS and Ctrl+letter elsewhere, whatever the binding
+// (K-37, K-38, C-POP-09). Off macOS search takes only a produced letter, so an AltGr character still types (K-33).
+function isListKey(f: KeyFacts, c: KeyContext, letter: string): boolean {
+  if (c.mode === 'hold') return isToken(f, letter);
+  const match = c.mac ? isToken(f, letter) : f.key.toUpperCase() === letter;
+  return match && (isHeld(f, c.binding) || sameMods(f, { meta: c.mac, ctrl: !c.mac, alt: false, shift: false }));
+}
+
+// K-33, K-38: Ctrl+Cmd+W (Ctrl+Alt+W elsewhere), or X unless the shortcut's letter is X or search text is selected.
+const isCloseKey = (f: KeyFacts, c: KeyContext): boolean =>
+  isChord(f, c.mac, 'W', false) || (xCloses(c.binding) && !c.field?.selected && isListKey(f, c, 'X'));
 
 // Cmd+C or Ctrl+Cmd+C, with Shift for the title too; Ctrl+C or Ctrl+Alt+C off macOS (K-34, C-SRCH-26).
 function copyKind(f: KeyFacts, mac: boolean): CopyKind | null {
   const plain = sameMods(f, { meta: mac, ctrl: !mac, alt: false, shift: f.shift }) && isToken(f, 'C');
   if (!plain && !isChord(f, mac, 'C', f.shift)) return null;
   return f.shift ? 'titleUrl' : 'url';
-}
-
-// The sort key: S, held in closed hold and held or not in an open list (K-35, K-36); in search held S, or the platform
-// chord Cmd+S on macOS and Ctrl+S elsewhere, whatever the binding (K-37, C-POP-09). Off macOS search takes only a
-// produced S, so an AltGr character still types, as with the close key (K-33).
-function isSortKey(f: KeyFacts, c: KeyContext): boolean {
-  if (c.mode === 'hold') return isToken(f, 'S');
-  const s = c.mac ? isToken(f, 'S') : f.key.toUpperCase() === 'S';
-  return s && (isHeld(f, c.binding) || sameMods(f, { meta: c.mac, ctrl: !c.mac, alt: false, shift: false }));
 }
 
 const ENDS = [
@@ -140,13 +153,13 @@ function classifyHoldKeydown(f: KeyFacts, c: KeyContext): Classified {
   if (side) return send({ kind: 'window', delta: side }, true); // K-06, K-24, swallowed even with one window
   const end = f.composing ? null : endsOrPage(f, c);
   if (end) return send(end, true); // K-31, K-32: no composition active
-  if (isCloseKey(f, c.mac)) return send({ kind: 'close' }, true); // K-33
+  if (isCloseKey(f, c)) return send(f.repeat ? null : { kind: 'close' }, true); // K-33, K-38
   const copy = copyKind(f, c.mac);
   if (copy) return { input: { kind: 'activity' }, swallow: true, copy }; // K-34
   if (open && f.key === 'Enter') return send({ kind: 'enter' }, true); // K-25
   // K-07, K-26; a held down F toggles once
   if (isToken(f, 'F')) return send(f.repeat ? null : { kind: 'latchSearch' }, true);
-  if (isSortKey(f, c)) return send(f.repeat ? null : { kind: 'sort' }, true); // K-35, K-36, a repeat swallowed
+  if (isListKey(f, c, 'S')) return send(f.repeat ? null : { kind: 'sort' }, true); // K-35, K-36, a repeat swallowed
   return send({ kind: 'activity' }, open); // K-08; K-29, Tab included: focus stays on the list
 }
 
@@ -185,10 +198,10 @@ function classifySearch(f: KeyFacts, c: KeyContext): Classified {
   }
   const end = f.shift ? null : endsOrPage(f, c);
   if (end) return send(end, true); // K-31, K-32
-  if (isCloseKey(f, c.mac)) return send({ kind: 'close' }, true); // K-33
+  if (isCloseKey(f, c)) return send(f.repeat ? null : { kind: 'close' }, true); // K-33, K-38
   const copy = c.field?.selected ? null : copyKind(f, c.mac);
   if (copy) return { input: null, swallow: true, copy }; // K-34; K-20 reports the press
-  if (isSortKey(f, c)) return send(f.repeat ? null : { kind: 'sort' }, true); // K-37, so Option+S types no ß
+  if (isListKey(f, c, 'S')) return send(f.repeat ? null : { kind: 'sort' }, true); // K-37, so Option+S types no ß
   return NOTHING; // editing keys belong to the field (C-SRCH-15)
 }
 

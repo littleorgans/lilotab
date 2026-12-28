@@ -13,15 +13,26 @@ export interface Candidate {
   windowRank: number; // window recency; 0 is the source window, so it also settles the current window tie
   barIndex: number; // tab bar position in its window; a recently closed row's place, most recent first
   closed: boolean; // a recently closed tab (C-SRCH-27)
+  fullscreen: boolean; // active tab of a fullscreen window at the press (C-WIN-18, C-SRCH-09)
 }
 
-// 0: every word starts a title word; 1: every word in the title; 2: the rest that match; null: no match.
-function tier(query: readonly string[], c: Candidate): number | null {
-  const title = normalize(c.title);
-  const url = normalize(c.url);
-  if (!query.every((w) => title.includes(w) || url.includes(w))) return null;
-  if (query.every((w) => wordStart(title, w) >= 0)) return 0;
-  return query.every((w) => title.includes(w)) ? 1 : 2;
+const FULLSCREEN_TERM = 'fullscreen';
+const isFullscreenWord = (w: string): boolean => w.length >= 4 && FULLSCREEN_TERM.startsWith(w);
+
+// 0: every word starts a title word (or matches fullscreen state); 1: every word in the title; 2: the rest that match; null: no match.
+export function matchTier(query: readonly string[], title: string, url: string, fullscreen: boolean): 0 | 1 | 2 | null {
+  let t: 0 | 1 | 2 = 0;
+  for (const w of query) {
+    if (fullscreen && isFullscreenWord(w)) continue;
+    const at = title.indexOf(w);
+    if (at < 0) {
+      if (!url.includes(w)) return null;
+      t = 2;
+    } else if (t === 0 && at > 0 && wordStart(title, w, at) < 0) {
+      t = 1;
+    }
+  }
+  return t;
 }
 
 export type Recency = Pick<Candidate, 'first' | 'lastAccessed' | 'useRank' | 'windowRank' | 'barIndex'>;
@@ -44,9 +55,14 @@ export function byRecency(a: Recency, b: Recency): number {
 // the open rows of their tier, since they are never used and their window ranks last (C-SRCH-27).
 export function rank(query: string, candidates: readonly Candidate[]): readonly RowRef[] {
   const q = words(query);
+  if (!q.length)
+    return candidates
+      .filter((c) => !c.closed)
+      .sort(byRecency)
+      .map((c) => c.ref);
   return candidates
     .flatMap((c) => {
-      const t = q.length ? tier(q, c) : c.closed ? null : 0;
+      const t = matchTier(q, normalize(c.title), normalize(c.url), c.fullscreen);
       return t === null ? [] : [{ c, t }];
     })
     .sort((a, b) => a.t - b.t || byRecency(a.c, b.c))
@@ -75,3 +91,19 @@ export const titleOrder = <T>(items: readonly T[], key: (item: T) => string): T[
     .map((item) => ({ item, key: key(item) }))
     .sort((a, b) => TITLES.compare(a.key, b.key))
     .map(({ item }) => item);
+
+// Equivalence-class title rank per item: equal iff TITLES.compare is 0, so sorting a subset by rank preserves its own
+// tie order without re-running the collator (C-HOLD-31, C-SRCH-29).
+export function titleRanks<T>(items: readonly T[], key: (item: T) => string): number[] {
+  const sorted = items.map((item, index) => ({ index, key: key(item) })).sort((a, b) => TITLES.compare(a.key, b.key));
+  const ranks = items.map(() => 0);
+  let group = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const prev = sorted[i - 1];
+    if (!cur) continue;
+    if (prev && prev.key !== cur.key && TITLES.compare(prev.key, cur.key) !== 0) group++;
+    ranks[cur.index] = group;
+  }
+  return ranks;
+}

@@ -42,7 +42,7 @@ export function findings(cases) {
             from: previous.rows,
             rows: current.rows,
             timeRatio: precision(timeRatio),
-            rowsRatio,
+            rowsRatio: Number(rowsRatio.toFixed(2)),
           });
       }
     }
@@ -62,7 +62,10 @@ const stageTable = (cases) =>
     columns(cases),
     Object.entries(cases[0].stages).map(([id, { label }]) => [
       label,
-      ...cases.map(({ stages }) => format(stages[id].medianMs) + ' / ' + format(stages[id].p95Ms)),
+      ...cases.map(
+        ({ stages }) =>
+          format(stages[id].medianMs) + ' / ' + format(stages[id].p95Ms) + ' / ' + format(stages[id].worstMs),
+      ),
     ]),
   );
 
@@ -147,7 +150,7 @@ export function summaryMarkdown(result) {
       load.end.join(', ') +
       ' at exit.',
     '',
-    'Columns give synthetic rows / windows. Cells give median / p95 in ms. Node used ' +
+    'Columns give synthetic rows / windows. Cells give median / p95 / worst in ms. Node used ' +
       result.runs.node +
       ' samples after ' +
       result.warmup.node +
@@ -166,6 +169,7 @@ export function summaryMarkdown(result) {
     ...table('Compact JSON, UTF-8 bytes', columns(core), [
       ['Start', ...core.map(({ messages }) => messages.start)],
       ['Arrow Down frame', ...core.map(({ messages }) => messages.move)],
+      ['Close frame', ...core.map(({ messages }) => messages.close)],
       ...Object.keys(core[0].messages.search).map((id) => [
         core[0].stages[id].label.replace(' ranking', '') + ' frame',
         ...core.map(({ messages }) => messages.search[id].bytes),

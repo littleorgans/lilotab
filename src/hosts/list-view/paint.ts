@@ -12,17 +12,23 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: str
 
 const SVG = 'http://www.w3.org/2000/svg';
 
+export const strokePath = (d: string) => ({
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': '1.4',
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
+  d,
+});
+
 // A speaker with two waves (C-HOLD-25).
 export const SOUND = [
   { fill: 'currentColor', d: 'M2 6h2.5L8 3v10L4.5 10H2z' },
-  {
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.4',
-    'stroke-linecap': 'round',
-    d: 'M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9',
-  },
+  strokePath('M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9'),
 ];
+
+// Four outward corner brackets (C-WIN-18).
+export const FULLSCREEN = [strokePath('M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10')];
 
 // A row or cell glyph; the row's or cell's accessible name already says what it shows.
 export function glyph(className: string, paths: readonly Record<string, string>[]): SVGSVGElement {
@@ -69,21 +75,23 @@ export const sameRefs = (a: readonly RowRef[], b: readonly RowRef[]) =>
 export const sameOrder = (a: readonly number[] | null, b: readonly number[] | null) =>
   a === b || (a !== null && b !== null && a.length === b.length && a.every((r, i) => r === b[i]));
 
-// Keeps child in view by scrolling its container only, never the page (C-HOLD-19), and its neighbours too while they
-// exist, so an edge fade only ever covers a row or cell past the selection. Rows and cells keep whole positions.
-// A new list starts at the top. Resolve reveal from there before the one scroll write.
-export function reveal(box: HTMLElement, child: HTMLElement, vertical: boolean, fromTop = false): void {
+// Pure target scroll offset keeping [start - before, end + after] inside [scroll, scroll + view].
+export function revealOffset(start: number, end: number, scroll: number, view: number, before = 0, after = 0): number {
+  if (start - before < scroll) return start - before;
+  if (end + after > scroll + view) return end + after - view;
+  return scroll;
+}
+
+// Keeps a strip cell and its neighbours in view by scrolling its container horizontally, never the page (C-HOLD-19).
+export function reveal(box: HTMLElement, child: HTMLElement): void {
   const near = (n: Element | null) => (n instanceof HTMLElement ? n : child);
-  const [prev, next] = [near(child.previousElementSibling), near(child.nextElementSibling)];
-  const [start, end, scroll, view] = vertical
-    ? [prev.offsetTop, next.offsetTop + next.offsetHeight, fromTop ? 0 : box.scrollTop, box.clientHeight]
-    : [prev.offsetLeft, next.offsetLeft + next.offsetWidth, box.scrollLeft, box.clientWidth];
-  // Each edge's own padding (the list's top and bottom differ), so rows land on the row grid and the end is reached.
-  const style = getComputedStyle(box);
-  const [before, after] = vertical ? [parseFloat(style.paddingTop), parseFloat(style.paddingBottom)] : [0, 0];
-  let to = scroll;
-  if (start - before < scroll) to = start - before;
-  else if (end + after > scroll + view) to = end + after - view;
-  if (vertical) box.scrollTop = to;
-  else box.scrollLeft = to;
+  const next = near(child.nextElementSibling);
+  const scroll = box.scrollLeft;
+  const to = revealOffset(
+    near(child.previousElementSibling).offsetLeft,
+    next.offsetLeft + next.offsetWidth,
+    scroll,
+    box.clientWidth,
+  );
+  if (to !== scroll) box.scrollLeft = to;
 }

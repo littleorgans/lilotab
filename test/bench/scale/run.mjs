@@ -36,7 +36,13 @@ async function measure(scratch, output, signal) {
     cases.push({ ...prepared, result });
     console.log('Node pipeline measured at ' + size.rows + ' synthetic rows.');
   }
-  const browser = await measureChrome(cases.slice(0, 2), bundle, output, scratch, signal);
+  const browser = await measureChrome(
+    cases.filter(({ work }) => work.chrome),
+    bundle,
+    output,
+    scratch,
+    signal,
+  );
   await addProfiles(cases, signal);
   return { core: cases.map(({ result }) => result), ...browser };
 }

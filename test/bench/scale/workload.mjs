@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { crc32, deflateSync } from 'node:zlib';
 import { iconKeys, init, parseWorkerToHost, portName, SESSION_VERSION, step } from '../../../src/core/index.ts';
 import { createIcons, deliverIcons } from '../../../src/worker/adapters/icons/index.ts';
-import { MOVES, SEARCH_KEYS } from '../journey.mjs';
+import { CLOSE_MODIFIERS, MOVES, SEARCH_KEYS } from '../journey.mjs';
 
 export const SIZES = [
-  { rows: 100, windows: 1 },
-  { rows: 1000, windows: 10 },
-  { rows: 3000, windows: 30 },
+  { rows: 100, windows: 1, chrome: true },
+  { rows: 324, windows: 9, chrome: true },
+  { rows: 1000, windows: 10, chrome: true },
+  { rows: 3000, windows: 30, chrome: false },
 ];
 
 export const MOVES_STAGES = Array.from({ length: MOVES }, (_, i) => ({
@@ -22,6 +23,11 @@ export const SEARCH_STAGES = SEARCH_KEYS.map((key, i) => ({
   key,
   query: SEARCH_KEYS.slice(0, i + 1).join(''),
 }));
+
+export const CLOSE_STAGES = [
+  { id: 'closeSelect', label: 'Arrow Down before close', key: 'ArrowDown', diagnostic: true },
+  { id: 'close', label: 'Close key', key: 'w', modifiers: CLOSE_MODIFIERS, close: true },
+];
 
 const PAGES = [
   ['Alpha rollout checklist | Engineering', 'docs', 'projects/alpha/releases/checklist'],
@@ -49,8 +55,10 @@ function tabOf(index, active) {
     url,
     pinned: index % 17 === 0,
     audible: index % 43 === 0,
+    sleeping: false,
     active,
     iconKey: origin + '/favicon.ico\n' + url,
+    lastAccessed: null,
   };
 }
 
@@ -59,6 +67,7 @@ function fixture({ rows, windows }) {
   const live = {
     windows: Array.from({ length: windows }, (_, w) => ({
       windowId: w + 1,
+      fullscreen: false,
       tabs: Array.from({ length: perWindow }, (_, i) => tabOf(w * perWindow + i, i === 0)),
     })),
   };
@@ -118,6 +127,8 @@ export async function iconDelivery({ keys, iconsByPage }) {
   let globeReads = 0;
   let inFlight = 0;
   let peakInFlight = 0;
+  let chunks = 0;
+  const expected = keys.reduce((n, row) => n + row.filter((key) => key !== null).length, 0);
   const read = (page) => {
     if (page === 'about:blank') globeReads++;
     else reads++;
@@ -126,19 +137,57 @@ export async function iconDelivery({ keys, iconsByPage }) {
       inFlight--;
     });
   };
-  const { promise, resolve } = Promise.withResolvers();
+  const icons = [];
+  if (expected === 0) return { icons, reads, globeReads, peakInFlight, chunks, ms: 0 };
+  const { promise, resolve, reject } = Promise.withResolvers();
   const source = createIcons(read);
+  // Collapse inter-chunk macrotask pacing timers in this synthetic Node CPU benchmark (just as `read` stubs I/O with
+  // Promise.resolve) so both single-batch and chunked delivery measure fan-out work rather than idle timer sleep.
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pending = new Set();
+  const guard = origSetTimeout(() => reject(new Error('Synthetic favicon delivery incomplete')), 4500);
+  guard.unref();
+  globalThis.setTimeout = (fn) => {
+    const token = { active: true };
+    pending.add(token);
+    queueMicrotask(() => {
+      if (!token.active) return;
+      token.active = false;
+      pending.delete(token);
+      fn();
+    });
+    return token;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (pending.has(id)) {
+      id.active = false;
+      pending.delete(id);
+    } else {
+      origClearTimeout(id);
+    }
+  };
   const start = performance.now();
-  deliverIcons(source, keys, (icons) => {
-    resolve({ icons, reads, globeReads, peakInFlight, ms: performance.now() - start });
-  });
-  return await promise;
+  try {
+    deliverIcons(source, keys, (patch) => {
+      chunks++;
+      icons.push(...patch);
+      if (icons.length >= expected) {
+        resolve({ icons, reads, globeReads, peakInFlight, chunks, ms: performance.now() - start });
+      }
+    });
+    return await promise;
+  } finally {
+    origClearTimeout(guard);
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 }
 
 export function makeWorkload(size) {
   const { live, envelope, source } = fixture(size);
   const model = init('scale', envelope, undefined, live).model;
-  const opened = step(model, { kind: 'searchCommand', source, live, binding: null, closed: [], at: 0 });
+  const opened = step(model, { kind: 'searchCommand', source, live, binding: null, closed: [], at: 0, wall: 0 });
   const mount = opened.effects.find((effect) => effect.kind === 'mountOverlay');
   assert(mount, 'The core did not open the synthetic overlay');
   const start = { t: 'start', start: mount.start, wake: null };
@@ -161,8 +210,12 @@ export function makeWorkload(size) {
 
 export function overlayWorkload(work, icons) {
   let model = work.model;
-  const inputs = [...MOVES_STAGES, ...SEARCH_STAGES].map((stage) => {
-    const input = stage.query ? { kind: 'query', text: stage.query } : { kind: 'move', delta: 1 };
+  const inputs = [...MOVES_STAGES, ...SEARCH_STAGES, ...CLOSE_STAGES].map((stage) => {
+    const input = stage.query
+      ? { kind: 'query', text: stage.query }
+      : stage.close
+        ? { kind: 'close' }
+        : { kind: 'move', delta: 1 };
     const next = hostFrame(model, input);
     model = next.model;
     return { id: stage.id, input, message: next.message };

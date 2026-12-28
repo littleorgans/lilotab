@@ -1,14 +1,12 @@
-// Worker to host and options parsers: exact shapes, values inside their enums and limits, or a rejection (05-events 4).
+// Worker to host parsers: exact shapes, values inside their enums and limits, or a rejection (05-events 4.5).
 
 import { hasExactly, isCount, isIndex, isOneOf, isRecord, isRowRef, isText, type Fields } from '../guards.ts';
-import { SCHEMA } from '../settings/index.ts';
+import { SETTING_VALUES } from '../settings/values.ts';
 import type { RowRef } from '../types.ts';
-import { heldOf } from './binding.ts';
-import { MODIFIERS } from './keys.ts';
+import { MODIFIERS, heldOf } from './keys.ts';
 import {
   AGE_MAX,
   AGE_UNITS,
-  PROTOCOL,
   QUERY_MAX,
   SITE_MAX,
   TITLE_MAX,
@@ -18,14 +16,9 @@ import {
   type Frame,
   type IconPatch,
   type ListView,
-  type OptionsReply,
-  type OptionsRequest,
   type StartView,
   type WorkerToHost,
 } from './messages.ts';
-
-export { admit, parseHostToWorker, parsePortName } from './channel-receiver.ts';
-export { portName } from './messages.ts';
 
 // ---- worker to host (05 4.5)
 
@@ -45,9 +38,9 @@ function isBinding(raw: unknown): raw is Binding {
 
 const isLook = (raw: unknown): boolean =>
   hasExactly(raw, ['theme', 'reduceMotion', 'textSize']) &&
-  isOneOf(raw['theme'], SCHEMA.theme.values) &&
-  isOneOf(raw['reduceMotion'], SCHEMA.reduceMotion.values) &&
-  isOneOf(raw['textSize'], SCHEMA.textSize.values);
+  isOneOf(raw['theme'], SETTING_VALUES.theme) &&
+  isOneOf(raw['reduceMotion'], SETTING_VALUES.reduceMotion) &&
+  isOneOf(raw['textSize'], SETTING_VALUES.textSize);
 
 // The count [0, lead) leaves part of the title; the site name [tail, length) follows it (C-HOLD-34).
 function isNoise(raw: unknown, length: number): boolean {
@@ -76,8 +69,9 @@ const isRow = (raw: unknown): boolean =>
   isAge(raw['age']) &&
   (raw['dup'] === null || isIndex(raw['dup'], Infinity));
 
-const isWindowView = (raw: unknown): raw is Fields & { rows: unknown[]; current: number } =>
-  hasExactly(raw, ['current', 'rows']) &&
+const isWindowView = (raw: unknown): raw is Fields & { rows: unknown[]; current: number; fullscreen: boolean } =>
+  hasExactly(raw, ['current', 'fullscreen', 'rows']) &&
+  typeof raw['fullscreen'] === 'boolean' &&
   Array.isArray(raw['rows']) &&
   raw['rows'].length > 0 &&
   isIndex(raw['current'], raw['rows'].length) &&
@@ -102,7 +96,7 @@ const inShape = (ref: RowRef, shape: readonly number[]) => isIndex(ref.row, shap
 const isRefs = (raw: unknown, shape: readonly number[]): raw is RowRef[] =>
   Array.isArray(raw) && raw.every((r) => isRowRef(r) && inShape(r, shape));
 
-const SORTS = [...SCHEMA.tabOrder.values, 'best', 'title'] as const;
+const SORTS = [...SETTING_VALUES.tabOrder, 'best', 'title'] as const;
 
 // Every row of the shown window once (C-HOLD-29).
 const isOrder = (raw: unknown, rows: number): boolean =>
@@ -143,8 +137,8 @@ function isFrame(raw: unknown, shape: readonly number[]): raw is Frame {
 function isStart(raw: unknown): raw is StartView {
   if (!hasExactly(raw, ['mode', 'binding', 'quickTap', 'onRelease', 'look', 'view', 'frame'])) return false;
   const mode = raw['mode'];
-  if (!isOneOf(mode, ['hold', 'search'] as const) || !isOneOf(raw['quickTap'], SCHEMA.quickTap.values)) return false;
-  if (!isOneOf(raw['onRelease'], SCHEMA.onRelease.values)) return false;
+  if (!isOneOf(mode, ['hold', 'search'] as const) || !isOneOf(raw['quickTap'], SETTING_VALUES.quickTap)) return false;
+  if (!isOneOf(raw['onRelease'], SETTING_VALUES.onRelease)) return false;
   if (!isLook(raw['look']) || !isListView(raw['view'])) return false;
   const binding = raw['binding'];
   if (binding === null ? mode !== 'search' : !isBinding(binding)) return false;
@@ -153,7 +147,7 @@ function isStart(raw: unknown): raw is StartView {
 }
 
 // null without a dwell, else at most the longest hold delay (05 4.5).
-const WAKE_MAX = Math.max(...SCHEMA.holdDelayMs.values);
+const WAKE_MAX = Math.max(...SETTING_VALUES.holdDelayMs);
 const isWake = (raw: unknown): raw is number | null =>
   raw === null || (typeof raw === 'number' && raw >= 0 && raw <= WAKE_MAX);
 
@@ -186,14 +180,3 @@ export function parseWorkerToHost(raw: unknown, shape: readonly number[] | null)
   }
   return null;
 }
-
-// ---- options page (05 4.7)
-
-export const parseOptionsRequest = (raw: unknown): OptionsRequest | null =>
-  hasExactly(raw, ['v', 't']) && raw['v'] === PROTOCOL && raw['t'] === 'clear' ? { v: PROTOCOL, t: 'clear' } : null;
-
-// Only ok true reads as cleared; anything malformed reads as not cleared at the caller (C-DATA-09).
-export const parseOptionsReply = (raw: unknown): OptionsReply | null =>
-  hasExactly(raw, ['v', 't', 'ok']) && raw['v'] === PROTOCOL && raw['t'] === 'cleared' && typeof raw['ok'] === 'boolean'
-    ? { v: PROTOCOL, t: 'cleared', ok: raw['ok'] }
-    : null;

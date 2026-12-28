@@ -24,6 +24,7 @@ export interface SnapRow {
 export interface SnapWindow {
   windowId: WindowId;
   current: number; // row of its active tab at the press, apart from row order (T-24, C-WIN-01)
+  fullscreen: boolean; // read once at the press (C-WIN-18)
   rows: readonly SnapRow[];
 }
 
@@ -53,14 +54,15 @@ export function buildSnapshot(
   wall: EpochMs,
 ): Snapshot | null {
   // Each listed window needs a current row for the strip icon and start view (C-WIN-01, 05-events 4.5).
-  const byId = new Map(live.windows.filter((w) => w.tabs.length > 0).map((w) => [w.windowId, w.tabs]));
-  if (!byId.get(source.windowId)?.some((t) => t.tabId === source.tabId)) return null;
+  const byId = new Map(live.windows.filter((w) => w.tabs.length > 0).map((w) => [w.windowId, w]));
+  if (!byId.get(source.windowId)?.tabs.some((t) => t.tabId === source.tabId)) return null;
 
   const listed = globalList(r).filter((t) => byId.has(t.windowId));
   const useRank = new Map(listed.map((t, i) => [t.tabId, i]));
 
   const windows = windowOrder(r, [...byId.keys()], source.windowId).map((windowId): SnapWindow => {
-    const tabs = (byId.get(windowId) ?? []).map((t, barIndex) => ({
+    const w = byId.get(windowId);
+    const tabs = (w?.tabs ?? []).map((t, barIndex) => ({
       active: t.active,
       row: {
         tabId: t.tabId,
@@ -81,12 +83,11 @@ export function buildSnapshot(
       const recency = (x: (typeof tabs)[number]) => ({ ...x.row, first: x.active, windowRank: 0 });
       tabs.sort((a, b) => byRecency(recency(a), recency(b)));
     }
+    const activeIndex = tabs.findIndex((x) => x.active);
     return {
       windowId,
-      current: Math.max(
-        0,
-        tabs.findIndex((x) => x.active),
-      ),
+      current: Math.max(0, activeIndex),
+      fullscreen: Boolean(w?.fullscreen) && activeIndex >= 0,
       rows: tabs.map((x) => x.row),
     };
   });
@@ -156,6 +157,7 @@ export const candidates = (s: Snapshot): Candidate[] => [
       windowRank: window,
       barIndex: row.barIndex,
       closed: false,
+      fullscreen: w.fullscreen && i === w.current,
     })),
   ),
   ...s.closed.map((tab, i) => ({
@@ -168,5 +170,6 @@ export const candidates = (s: Snapshot): Candidate[] => [
     windowRank: s.windows.length,
     barIndex: i,
     closed: true,
+    fullscreen: false,
   })),
 ];
